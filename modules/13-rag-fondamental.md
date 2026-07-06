@@ -1,1213 +1,474 @@
-# Module 13 — RAG Fondamental
+---
+titre: RAG fondamental — ancrer Claude sur tes propres données
+cours: 18-ia
+notions: ["RAG (Retrieval-Augmented Generation)", "hallucination et données privées ou fraîches", "pipeline d'indexation (chunk puis embed puis store)", "pipeline de requête (embed puis retrieve puis augment puis generate)", "vector store (pgvector)", "chunking et overlap", "top-k et seuil de similarité", "similarité cosinus (opérateur <=>)", "prompt augmenté et ancrage anti-hallucination", "limites du RAG fondamental"]
+outcomes:
+  - sait expliquer pourquoi le RAG résout l'hallucination et l'accès aux données privées ou fraîches
+  - sait décrire le pipeline d'indexation (chunk, embed, store) et le pipeline de requête (embed, retrieve, augment, generate)
+  - sait créer une table pgvector, un index HNSW cosinus et une requête top-k
+  - sait construire un prompt augmenté qui force Claude à répondre depuis le contexte récupéré
+  - sait nommer les limites du RAG fondamental qui motivent le module 14
+prerequis: [00-prerequis-et-paysage-ia, 01-prompting-fondamental, 02-prompting-avance, 03-assistants-code, 04-api-claude, 05-mcp-model-context-protocol, 06-agents-orchestration, 07-maths-essentielles, 08-neural-network-from-scratch, 09-transformer-et-attention, 10-entrainement-et-fine-tuning, 11-tokenization-et-embeddings, 12-llms-locaux-ollama]
+next: 14-rag-avance
+libs: ["@anthropic-ai/sdk", "pg"]
+tribuzen: assistant famille TribuZen — RAG sur le catalogue d'activités (indexation pgvector + requête augmentée Claude)
+last-reviewed: 2026-07
+---
 
-> **Objectif** : Comprendre et implementer un pipeline RAG complet de A a Z.
-> **Difficulte** : ⭐⭐⭐ (avance)
-> **Prérequis** : Module 12 (Embeddings), Module 11 (Ollama)
-> **Duree estimee** : 4 heures
+# RAG fondamental — ancrer Claude sur tes propres données
 
-<details>
-<summary>Rappel du module précédent</summary>
+> **Outcomes — tu sauras FAIRE :** expliquer pourquoi le RAG existe (hallucination, données privées/fraîches), décrire les deux pipelines (indexation + requête), créer un vector store pgvector avec index cosinus, écrire une requête top-k, et construire un prompt augmenté qui ancre Claude sur le contexte récupéré.
+> **Difficulté :** :star::star::star:
+>
+> **Portée :** ce module construit un RAG **minimal mais réel de bout en bout** — chunk, embed, store (pgvector), retrieve, augment, generate (Claude). Le hybrid search, le reranking, le parent-child chunking et l'évaluation RAGAS sont le sujet du **module 14 (rag-avancé)**. La conversation multi-tours et le streaming SSE sont le **module 15**.
+>
+> **Faits vérifiés** (WebFetch, juillet 2026) : Anthropic **ne fournit pas** de modèle d'embedding et recommande officiellement **Voyage AI** ([docs](https://platform.claude.com/docs/en/docs/build-with-claude/embeddings)). Ici on embed en **local avec Ollama** (`nomic-embed-text`, prérequis du module 12) pour rester gratuit et hors-ligne ; Voyage est signalé comme l'option production. pgvector : opérateur cosinus `<=>`, index HNSW `vector_cosine_ops` ([github](https://github.com/pgvector/pgvector)).
 
-1. **Qu'est-ce qu'un token et pourquoi les LLMs utilisent-ils des tokens plutot que des mots ?**
-   Un token est un fragment de texte (mot, sous-mot, caractere). Les mots entiers poseraient un probleme de vocabulaire gigantesque (>500K) et de mots inconnus. L'algorithme BPE (Byte Pair Encoding) offre un compromis optimal avec un vocabulaire de 32K-128K tokens qui gere tous les mots.
+## 1. Cas concret d'abord
 
-2. **Qu'est-ce qu'un embedding et a quoi sert-il ?**
-   Un embedding est une representation vectorielle (liste de nombres) qui capture le sens d'un texte. Les textes semantiquement proches ont des vecteurs proches dans l'espace vectoriel, ce qui permet la recherche semantique.
+Dans TribuZen, un parent tape dans l'assistant :
 
-3. **Comment fonctionne la similarite cosinus et pourquoi est-elle utilisee pour comparer des embeddings ?**
-   La similarite cosinus mesure l'angle entre deux vecteurs, independamment de leur longueur. Elle vaut 1 pour des vecteurs identiques en direction, 0 pour des vecteurs orthogonaux, et -1 pour des vecteurs opposes. Elle est preferee a la distance euclidienne car elle capture la similarite de sens plutot que de magnitude.
+> « Quelles sorties nature pas chères ce week-end ? »
 
-</details>
+Ton endpoint `/api/assistant` (module 04) envoie ça direct à Claude. Réponse obtenue :
+
+```text
+Je vous suggère "Balade des Cascades de Vaux" (gratuit) et le
+"Parc animalier de la Forêt Verte" (5 €/enfant), ouverts ce week-end.
+```
+
+**Problème :** ces deux activités **n'existent pas** dans le catalogue TribuZen. Claude a produit une réponse plausible et bien rédigée — mais **inventée**. C'est une hallucination : le modèle n'a jamais vu ta base d'activités, il comble le vide avec du vraisemblable.
+
+Or TribuZen a une vraie table `activities` en base :
+
+| id | name | category | price_eur | indoor |
+|----|------|----------|-----------|--------|
+| a1 | Sentier des Trois Lacs | nature | 0 | false |
+| a2 | Accrobranche du Bois Joli | nature | 18 | false |
+| a3 | Musée des Sciences | culture | 8 | true |
+| a4 | Cascade du Moulin (rando) | nature | 0 | false |
+| a5 | Ferme pédagogique | nature | 4 | false |
+
+La question du parent — « sorties **nature** **pas chères** » — a une **vraie** réponse : a1, a4 (gratuit) et a5 (4 €). Il faut donc, **avant** d'appeler Claude, aller **chercher** dans la base les activités pertinentes, puis les **injecter** dans le prompt. Claude ne « connaît » plus les activités : il les **lit** dans le contexte fourni.
+
+C'est exactement ça, le RAG : **Retrieval** (chercher les bonnes activités) → **Augmented** (les coller dans le prompt) → **Generation** (Claude rédige à partir d'elles, uniquement).
+
+Ce module construit ce pipeline complet. À la fin, la même question renverra les vraies activités a1/a4/a5, avec leurs vrais prix, et rien d'inventé.
 
 ---
 
-## Ou en etes-vous dans le parcours RAG ?
+## 2. Théorie complète, concise
 
-```
-Module 13 (vous etes ici)        Module 14                    Module 15
-RAG FONDAMENTAL                  RAG AVANCE                   CHATBOT RAG
-─────────────────                ─────────────────            ─────────────────
-✅ Chunking (4 strategies)       Hybrid search (BM25+vec)     Conversation multi-tours
-✅ Embeddings + vector store     Reranking (cross-encoder)    Streaming SSE
-✅ Similarity search (cosine)    HyDE + multi-query           Pipeline d'ingestion
-✅ Prompt augmente               Parent-child chunking        pgvector + NestJS
-✅ Pipeline complet minimal      GraphRAG                     Citations + sources
-✅ Metriques de base             RAGAS evaluation             Docker Compose
+### 2.1 Pourquoi le RAG — trois trous que le modèle ne peut pas combler seul
 
-Objectif : faire marcher           Objectif : faire marcher       Objectif : construire
-un RAG de bout en bout             BIEN (qualite production)      une vraie application
-```
+Un LLM ne connaît que ce qu'il a vu à l'entraînement. Il lui manque, structurellement :
 
-> Chaque module RAG à un objectif distinct. Si vous ne devez en faire qu'un, faites celui-ci — il contient tout le nécessaire pour comprendre et utiliser le RAG.
+1. **Tes données privées** — le catalogue TribuZen, les préférences des familles, l'historique. Rien de tout ça n'est dans les poids du modèle.
+2. **Les données fraîches** — tout ce qui a changé après la date de coupure d'entraînement (nouvelles activités, prix mis à jour).
+3. **La vérifiabilité** — sans source, tu ne peux pas savoir si une affirmation est réelle ou hallucinée.
 
----
+Le RAG répond aux trois en **fournissant les données au moment de la requête**, avec leurs sources, sans réentraîner le modèle.
 
-## Objectifs du module
+> **Analogie :** un excellent développeur qui arrive dans ta boîte connaît TypeScript par cœur mais ignore ton produit. Tu ne le renvoies pas à l'école (fine-tuning, lent et coûteux) : tu lui **donnes accès au wiki** et il répond en le lisant. Le RAG, c'est le wiki branché sur le prompt.
 
-- Comprendre ce qu'est le RAG (Retrieval-Augmented Génération) et pourquoi c'est indispensable
-- Maîtriser l'architecture complète : du document brut à la réponse augmentée
-- Implémenter un pipeline RAG complet en TypeScript avec Ollama
-- Connaître les stratégies de chunking et leur impact sur la qualité
-- Évaluer un système RAG avec des métriques de base
+**Pourquoi pas tout mettre dans le prompt ?** Pour 5 activités, on pourrait. Pour 10 000, non : la fenêtre de contexte a une limite, chaque token coûte, et noyer Claude sous 10 000 activités dégrade la réponse (bruit). Le RAG **sélectionne** les quelques passages pertinents.
 
----
+| Approche | Données fraîches | Coût | Complexité |
+|----------|------------------|------|------------|
+| Tout dans le prompt | oui | élevé (tokens) | faible mais ne passe pas à l'échelle |
+| Fine-tuning | non (figé au ré-entraînement) | élevé (entraînement) | élevée |
+| **RAG** | **oui (au moment de la requête)** | **maîtrisé** | **moyenne** |
 
-## 1. Qu'est-ce que le RAG ?
+### 2.2 Les deux pipelines
 
-### Le problème fondamental
+Le RAG se découpe en deux temps **distincts**, qui ne tournent pas au même moment.
 
-Un LLM, même très performant, à une **limite incontournable** : il ne connaît que ce sur quoi il a été entraîné. Il ne connaît pas :
+**Pipeline d'indexation** (offline, une fois / à chaque mise à jour du catalogue) :
 
-- Vos documents internes d'entreprise
-- Votre base de connaissances produit
-- Vos APIs et leur documentation
-- Votre code source et ses conventions
-- Les événements survenus après sa date de coupure
-
-> **Analogie** : Imaginez un développeur senior brillant qui arrive dans votre entreprise le premier jour. Il maîtrise parfaitement TypeScript, les design patterns, les architectures distribuées. Mais il ne connaît rien de votre projet, de vos conventions, de votre documentation interne. Que faites-vous ? Vous lui donnez accès à la documentation. C'est exactement ce que fait le RAG.
-
-### Définition
-
-**RAG** (Retrieval-Augmented Génération) est une technique qui consiste à :
-
-1. **Retrouver** (Retrieve) des informations pertinentes depuis vos propres données
-2. **Augmenter** (Augment) le prompt envoyé au LLM avec ces informations
-3. **Générer** (Generate) une réponse basée sur le contexte fourni
-
-```
-Question utilisateur + Contexte récupéré → Prompt augmenté → LLM → Réponse contextualisée
+```text
+Documents ──chunk──> morceaux ──embed──> vecteurs ──store──> vector store
 ```
 
-### Pourquoi pas simplement tout mettre dans le prompt ?
+**Pipeline de requête** (online, à chaque question) :
 
-| Approche | Avantage | Inconvénient |
-|----------|----------|--------------|
-| Tout dans le prompt | Simple | Context window limité (128K-200K tokens max) |
-| Fine-tuning | Le modèle "sait" | Coûteux, lent, pas de mise à jour en temps réel |
-| RAG | Données fraîches, extensible | Plus complexe à implémenter |
-
-Pour une base documentaire de 10 000 pages, il est **impossible** de tout mettre dans le prompt. Le RAG permet de sélectionner uniquement les passages pertinents pour chaque question.
-
----
-
-## 2. Architecture RAG complète
-
-### Vue d'ensemble
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                        PHASE D'INGESTION                            │
-│                                                                     │
-│  Documents ──→ Chunking ──→ Embedding ──→ Vector Store              │
-│  (MD, PDF,     (découper     (transformer   (stocker les            │
-│   TXT, code)    en morceaux)  en vecteurs)   vecteurs + texte)      │
-└─────────────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                        PHASE DE REQUÊTE                             │
-│                                                                     │
-│  Question ──→ Embedding ──→ Similarity ──→ Top-K ──→ Augmented     │
-│  utilisateur   de la         Search        chunks    Prompt ──→ LLM │
-│                question      (cosine sim)            + question      │
-└─────────────────────────────────────────────────────────────────────┘
+```text
+Question ──embed──> vecteur ──retrieve──> top-k chunks ──augment──> prompt ──generate──> Claude
 ```
 
-### Les 7 étapes détaillées
+Le point commun : le **même modèle d'embedding** transforme documents ET question dans le même espace vectoriel. C'est ce qui permet de comparer « sorties nature pas chères » à des fiches d'activités par proximité de sens.
 
-| Étape | Description | Outil typique |
-|-------|-------------|---------------|
-| 1. Chargement | Lire les documents sources | fs, pdf-parse, unstructured |
-| 2. Chunking | Découper en morceaux de taille optimale | LangChain splitters, custom |
-| 3. Embedding | Transformer chaque chunk en vecteur | text-embedding-3-small, Ollama |
-| 4. Stockage | Persister les vecteurs + métadonnées | Chroma, pgvector, Pinecone |
-| 5. Retrieval | Trouver les chunks les plus similaires | Cosine similarity, top-k |
-| 6. Augmentation | Construire le prompt avec les chunks | Template de prompt |
-| 7. Génération | Le LLM répond avec le contexte fourni | Claude, GPT, Ollama |
+### 2.3 Chunking — découper avant d'embedder
 
----
+On n'embed pas un document de 50 pages d'un bloc : le vecteur résultant est une bouillie moyenne, imprécise. On **découpe** en morceaux (chunks) autonomes.
 
-## 3. Chunking : découper intelligemment vos documents
+- **Trop petit** (100 tokens) → chunk ciblé mais sans contexte, phrases coupées.
+- **Trop grand** (2000 tokens) → beaucoup de bruit dilué, un seul chunk répond à trop de questions.
+- **Zone utile** : ~300–800 tokens, avec **10–20 % d'overlap** (chevauchement) pour ne pas couper une info à la frontière.
 
-### Pourquoi le chunking est crucial
+Pour TribuZen, chaque activité est **déjà** une unité sémantique naturelle : **une activité = un chunk**. On n'a donc pas de découpage agressif à faire — juste sérialiser la fiche en un texte lisible avant de l'embedder :
 
-Le chunking est **la décision la plus impactante** dans un pipeline RAG. Un mauvais chunking produit :
-
-- Des chunks trop petits → pas assez de contexte, réponses incomplètes
-- Des chunks trop grands → bruit, informations non pertinentes diluées
-- Des chunks mal découpés → phrases coupées en deux, perte de sens
-
-> **Analogie** : C'est comme découper un livre en fiches. Si vous découpez au milieu des phrases, les fiches sont inutilisables. Si vous découpez par chapitre entier, vos fiches sont trop grosses pour retrouver un point précis. L'idéal : des fiches par section thématique, avec un petit chevauchement pour ne pas perdre le fil.
-
-### Stratégies de chunking
-
-#### 3.1 Fixed-size chunking (taille fixe)
-
-La méthode la plus simple : découper tous les N caractères.
-
-```typescript
-interface Chunk {
-  content: string;
-  metadata: {
-    source: string;
-    chunkIndex: number;
-    startChar: number;
-    endChar: number;
-  };
-}
-
-function fixedSizeChunk(
-  text: string,
-  chunkSize: number,
-  overlap: number,
-  source: string
-): Chunk[] {
-  const chunks: Chunk[] = [];
-  let start = 0;
-  let index = 0;
-
-  while (start < text.length) {
-    const end = Math.min(start + chunkSize, text.length);
-    const content = text.slice(start, end);
-
-    chunks.push({
-      content,
-      metadata: {
-        source,
-        chunkIndex: index,
-        startChar: start,
-        endChar: end,
-      },
-    });
-
-    start += chunkSize - overlap;
-    index++;
-  }
-
-  return chunks;
-}
-
-// Utilisation
-const text = "Un long document technique sur NestJS et ses modules...";
-const chunks = fixedSizeChunk(text, 500, 50, "nestjs-docs.md");
-```
-
-**Avantages** : Simple, prévisible, rapide.
-**Inconvénients** : Coupe au milieu des phrases, ignore la structure du document.
-
-#### 3.2 Sentence-based chunking (par phrases)
-
-Découper en respectant les limites de phrases, puis regrouper jusqu'à atteindre la taille cible.
-
-```typescript
-function sentenceChunk(
-  text: string,
-  maxChunkSize: number,
-  overlap: number,
-  source: string
-): Chunk[] {
-  // Découper en phrases (gestion basique)
-  const sentences = text.match(/[^.!?]+[.!?]+/g) || [text];
-  const chunks: Chunk[] = [];
-  let currentChunk = "";
-  let currentStart = 0;
-  let charPosition = 0;
-  let index = 0;
-
-  for (const sentence of sentences) {
-    if (currentChunk.length + sentence.length > maxChunkSize && currentChunk.length > 0) {
-      chunks.push({
-        content: currentChunk.trim(),
-        metadata: {
-          source,
-          chunkIndex: index,
-          startChar: currentStart,
-          endChar: charPosition,
-        },
-      });
-      index++;
-
-      // Overlap : garder les dernières phrases
-      const overlapText = currentChunk.slice(-overlap);
-      currentChunk = overlapText + sentence;
-      currentStart = charPosition - overlap;
-    } else {
-      currentChunk += sentence;
-    }
-    charPosition += sentence.length;
-  }
-
-  // Dernier chunk
-  if (currentChunk.trim().length > 0) {
-    chunks.push({
-      content: currentChunk.trim(),
-      metadata: {
-        source,
-        chunkIndex: index,
-        startChar: currentStart,
-        endChar: charPosition,
-      },
-    });
-  }
-
-  return chunks;
+```ts
+function activityToText(a: Activity): string {
+  const prix = a.price_eur === 0 ? 'gratuit' : `${a.price_eur} €`;
+  const lieu = a.indoor ? 'intérieur' : 'extérieur';
+  return `${a.name}. Catégorie : ${a.category}. Prix : ${prix}. ${lieu}.`;
 }
 ```
 
-**Avantages** : Respecte les limites de phrases, plus cohérent.
-**Inconvénients** : Taille variable, peut encore couper des paragraphes thématiques.
+> **Règle :** chunke sur les frontières **sémantiques** du domaine (une activité, une section, un article), pas sur un nombre de caractères arbitraire, quand le domaine te les offre. Les stratégies génériques (fixed-size, recursive, semantic) sont pour le texte non structuré — vues au module 14.
 
-#### 3.3 Recursive chunking
+### 2.4 Embeddings — texte vers vecteur
 
-La méthode recommandée par LangChain : essayer de découper par les séparateurs les plus significatifs d'abord.
+Un embedding est un vecteur (liste de nombres) qui capture le **sens**. Deux textes proches par le sens ont des vecteurs proches (module 11). On embed avec Ollama en local :
 
-```typescript
-function recursiveChunk(
-  text: string,
-  maxChunkSize: number,
-  overlap: number,
-  source: string,
-  separators: string[] = ["\n\n", "\n", ". ", " ", ""]
-): Chunk[] {
-  const chunks: Chunk[] = [];
-  let index = 0;
-
-  function splitRecursive(text: string, separatorIndex: number): string[] {
-    if (text.length <= maxChunkSize) {
-      return [text];
-    }
-
-    const separator = separators[separatorIndex];
-
-    if (separatorIndex >= separators.length - 1) {
-      // Dernier recours : découpe brute
-      return fixedSizeChunk(text, maxChunkSize, overlap, source).map(c => c.content);
-    }
-
-    const parts = text.split(separator);
-    const result: string[] = [];
-    let currentPart = "";
-
-    for (const part of parts) {
-      const candidate = currentPart
-        ? currentPart + separator + part
-        : part;
-
-      if (candidate.length > maxChunkSize && currentPart.length > 0) {
-        // Le chunk courant est assez grand, le sauvegarder
-        if (currentPart.length <= maxChunkSize) {
-          result.push(currentPart);
-        } else {
-          // Trop grand, découper avec le séparateur suivant
-          result.push(...splitRecursive(currentPart, separatorIndex + 1));
-        }
-        currentPart = part;
-      } else {
-        currentPart = candidate;
-      }
-    }
-
-    if (currentPart.length > 0) {
-      if (currentPart.length <= maxChunkSize) {
-        result.push(currentPart);
-      } else {
-        result.push(...splitRecursive(currentPart, separatorIndex + 1));
-      }
-    }
-
-    return result;
-  }
-
-  const textChunks = splitRecursive(text, 0);
-
-  for (const content of textChunks) {
-    chunks.push({
-      content: content.trim(),
-      metadata: {
-        source,
-        chunkIndex: index,
-        startChar: 0, // Simplifié ici
-        endChar: content.length,
-      },
-    });
-    index++;
-  }
-
-  return chunks;
-}
-```
-
-**Avantages** : Préserve au maximum la structure du document.
-**Inconvénients** : Plus complexe, taille encore variable.
-
-#### 3.4 Semantic chunking
-
-Découper quand le **sens** change, en utilisant les embeddings pour détecter les transitions thématiques.
-
-```typescript
-interface SemanticChunkOptions {
-  breakpointThreshold: number; // Seuil de différence pour découper (0.3-0.5)
-  minChunkSize: number;
-  maxChunkSize: number;
-}
-
-async function semanticChunk(
-  sentences: string[],
-  embedFn: (text: string) => Promise<number[]>,
-  options: SemanticChunkOptions
-): Promise<string[]> {
-  // 1. Embedder chaque phrase
-  const embeddings = await Promise.all(sentences.map(s => embedFn(s)));
-
-  // 2. Calculer la distance cosinus entre phrases consécutives
-  const distances: number[] = [];
-  for (let i = 0; i < embeddings.length - 1; i++) {
-    distances.push(1 - cosineSimilarity(embeddings[i], embeddings[i + 1]));
-  }
-
-  // 3. Identifier les points de rupture (breakpoints)
-  const mean = distances.reduce((a, b) => a + b, 0) / distances.length;
-  const stdDev = Math.sqrt(
-    distances.reduce((sum, d) => sum + (d - mean) ** 2, 0) / distances.length
-  );
-  const threshold = mean + options.breakpointThreshold * stdDev;
-
-  // 4. Découper aux points de rupture
-  const chunks: string[] = [];
-  let currentChunk = sentences[0];
-
-  for (let i = 1; i < sentences.length; i++) {
-    if (distances[i - 1] > threshold && currentChunk.length >= options.minChunkSize) {
-      chunks.push(currentChunk);
-      currentChunk = sentences[i];
-    } else {
-      currentChunk += " " + sentences[i];
-    }
-  }
-
-  if (currentChunk.length > 0) {
-    chunks.push(currentChunk);
-  }
-
-  return chunks;
-}
-```
-
-**Avantages** : Découpage thématiquement cohérent.
-**Inconvénients** : Nécessite des appels d'embedding pour chaque phrase, plus lent et coûteux.
-
-### Comparaison des stratégies
-
-| Stratégie | Qualité | Performance | Complexité | Cas d'usage |
-|-----------|---------|-------------|------------|-------------|
-| Fixed-size | ★★☆☆☆ | ★★★★★ | ★☆☆☆☆ | Prototype rapide |
-| Sentence | ★★★☆☆ | ★★★★☆ | ★★☆☆☆ | Documents narratifs |
-| Recursive | ★★★★☆ | ★★★★☆ | ★★★☆☆ | Usage général (recommandé) |
-| Semantic | ★★★★★ | ★★☆☆☆ | ★★★★☆ | Documents complexes |
-
-### Chunk size et overlap : l'impact sur la qualité
-
-```
-Chunk size trop petit (100 tokens)
-├── ✅ Précision : les chunks sont très ciblés
-├── ❌ Contexte : pas assez d'information pour comprendre
-└── ❌ Cohérence : phrases coupées, références perdues
-
-Chunk size trop grand (2000 tokens)
-├── ❌ Précision : beaucoup de bruit dans chaque chunk
-├── ✅ Contexte : suffisamment d'information
-└── ❌ Coût : consomme beaucoup de context window
-
-Chunk size optimal (300-800 tokens)
-├── ✅ Précision : bon équilibre signal/bruit
-├── ✅ Contexte : assez pour comprendre
-└── ✅ Coût : raisonnable
-```
-
-**Overlap** : un chevauchement de 10-20% entre les chunks évite de perdre des informations aux frontières.
-
-```typescript
-// Exemple : chunk de 500 caractères avec 100 de chevauchement
-// Chunk 1 : caractères 0-500
-// Chunk 2 : caractères 400-900  (100 chars en commun avec chunk 1)
-// Chunk 3 : caractères 800-1300 (100 chars en commun avec chunk 2)
-```
-
----
-
-## 4. Embeddings : transformer du texte en vecteurs
-
-### Qu'est-ce qu'un embedding ?
-
-Un embedding est une **représentation numérique** d'un texte sous forme de vecteur (tableau de nombres). Les textes sémantiquement proches produisent des vecteurs proches dans l'espace vectoriel.
-
-> **Analogie** : Imaginez que chaque texte est un point sur une carte géographique. Les textes qui parlent du même sujet sont proches géographiquement, même s'ils utilisent des mots différents. "Comment configurer NestJS" et "Setup d'un projet Nest" seraient des voisins sur cette carte.
-
-### Modèles d'embedding
-
-| Modèle | Fournisseur | Dimensions | Coût | Qualité |
-|--------|-------------|------------|------|---------|
-| text-embedding-3-small | OpenAI | 1536 | $0.02/M tokens | ★★★★☆ |
-| text-embedding-3-large | OpenAI | 3072 | $0.13/M tokens | ★★★★★ |
-| embed-english-v3.0 | Cohere | 1024 | $0.10/M tokens | ★★★★☆ |
-| nomic-embed-text | Ollama (local) | 768 | Gratuit | ★★★☆☆ |
-| mxbai-embed-large | Ollama (local) | 1024 | Gratuit | ★★★★☆ |
-
-### Générer des embeddings avec Ollama
-
-```typescript
-interface EmbeddingResponse {
-  embedding: number[];
-}
-
-async function embedText(text: string, model = "nomic-embed-text"): Promise<number[]> {
-  const response = await fetch("http://localhost:11434/api/embeddings", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model, prompt: text }),
+```ts
+// Ollama : POST /api/embed — modèle nomic-embed-text (768 dimensions)
+async function embed(text: string): Promise<number[]> {
+  const res = await fetch('http://localhost:11434/api/embed', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'nomic-embed-text', input: text }),
   });
-
-  if (!response.ok) {
-    throw new Error(`Embedding failed: ${response.statusText}`);
-  }
-
-  const data = (await response.json()) as EmbeddingResponse;
-  return data.embedding;
-}
-
-// Utilisation
-const vector = await embedText("Comment créer un module NestJS ?");
-console.log(`Dimensions : ${vector.length}`); // 768 pour nomic-embed-text
-console.log(`Premiers éléments : ${vector.slice(0, 5)}`);
-```
-
-### Générer des embeddings avec OpenAI
-
-```typescript
-async function embedTextOpenAI(
-  text: string,
-  apiKey: string,
-  model = "text-embedding-3-small"
-): Promise<number[]> {
-  const response = await fetch("https://api.openai.com/v1/embeddings", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      input: text,
-    }),
-  });
-
-  const data = await response.json();
-  return data.data[0].embedding;
+  if (!res.ok) throw new Error(`Embed échoué : ${res.status}`);
+  const data = (await res.json()) as { embeddings: number[][] };
+  return data.embeddings[0]; // /api/embed renvoie un tableau de vecteurs
 }
 ```
 
-### Similarité cosinus
+> **Invariant absolu :** le **même** modèle d'embedding doit servir à l'indexation ET à la requête. Deux modèles produisent des espaces vectoriels incomparables — la recherche renverrait n'importe quoi. Change de modèle = ré-indexe tout.
 
-Pour comparer deux vecteurs, on utilise la **similarité cosinus** : un score entre -1 et 1 (1 = identique, 0 = aucun rapport).
+> **Production :** Anthropic ne fournit pas d'embeddings et recommande **Voyage AI** (`voyage-4`, 1024 dims, endpoint `https://api.voyageai.com/v1/embeddings`, clé `VOYAGE_API_KEY`). L'interface est la même (texte → vecteur) : seul le `embed()` change. Ici on reste sur Ollama pour un lab gratuit et hors-ligne.
 
-```typescript
-function cosineSimilarity(a: number[], b: number[]): number {
-  if (a.length !== b.length) {
-    throw new Error("Les vecteurs doivent avoir la même dimension");
-  }
+### 2.5 Vector store — pgvector
 
-  let dotProduct = 0;
-  let normA = 0;
-  let normB = 0;
-
-  for (let i = 0; i < a.length; i++) {
-    dotProduct += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
-  }
-
-  const denominator = Math.sqrt(normA) * Math.sqrt(normB);
-  if (denominator === 0) return 0;
-
-  return dotProduct / denominator;
-}
-
-// Exemple
-const vecA = await embedText("Comment configurer NestJS ?");
-const vecB = await embedText("Setup d'un projet Nest");
-const vecC = await embedText("Recette de gâteau au chocolat");
-
-console.log(cosineSimilarity(vecA, vecB)); // ~0.85 (très similaire)
-console.log(cosineSimilarity(vecA, vecC)); // ~0.15 (peu similaire)
-```
-
----
-
-## 5. Vector Store : stocker et rechercher les vecteurs
-
-### Options de stockage
-
-#### 5.1 Array en mémoire (prototype)
-
-Pour commencer, un simple tableau TypeScript suffit.
-
-```typescript
-interface StoredChunk {
-  id: string;
-  content: string;
-  embedding: number[];
-  metadata: {
-    source: string;
-    chunkIndex: number;
-    [key: string]: unknown;
-  };
-}
-
-class InMemoryVectorStore {
-  private chunks: StoredChunk[] = [];
-
-  async add(chunk: Omit<StoredChunk, "id">): Promise<string> {
-    const id = crypto.randomUUID();
-    this.chunks.push({ ...chunk, id });
-    return id;
-  }
-
-  async addMany(chunks: Omit<StoredChunk, "id">[]): Promise<string[]> {
-    return Promise.all(chunks.map(chunk => this.add(chunk)));
-  }
-
-  async search(
-    queryEmbedding: number[],
-    topK = 5,
-    threshold = 0.0
-  ): Promise<Array<StoredChunk & { score: number }>> {
-    const scored = this.chunks.map(chunk => ({
-      ...chunk,
-      score: cosineSimilarity(queryEmbedding, chunk.embedding),
-    }));
-
-    return scored
-      .filter(item => item.score >= threshold)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, topK);
-  }
-
-  get size(): number {
-    return this.chunks.length;
-  }
-}
-```
-
-#### 5.2 Chroma (base vectorielle simple)
-
-```typescript
-// npm install chromadb
-import { ChromaClient } from "chromadb";
-
-async function setupChroma() {
-  const client = new ChromaClient({ path: "http://localhost:8000" });
-
-  // Créer ou récupérer une collection
-  const collection = await client.getOrCreateCollection({
-    name: "documentation",
-    metadata: { "hnsw:space": "cosine" },
-  });
-
-  // Ajouter des documents
-  await collection.add({
-    ids: ["doc-1", "doc-2"],
-    documents: ["Texte du chunk 1", "Texte du chunk 2"],
-    embeddings: [
-      [0.1, 0.2, 0.3 /* ... */],
-      [0.4, 0.5, 0.6 /* ... */],
-    ],
-    metadatas: [
-      { source: "guide.md", chunkIndex: 0 },
-      { source: "guide.md", chunkIndex: 1 },
-    ],
-  });
-
-  // Rechercher
-  const results = await collection.query({
-    queryEmbeddings: [[0.1, 0.2, 0.3 /* ... */]],
-    nResults: 5,
-  });
-
-  return results;
-}
-```
-
-#### 5.3 pgvector (PostgreSQL)
+On stocke les vecteurs dans Postgres via l'extension **pgvector**, aux côtés du texte et des métadonnées. Pas de base spécialisée : TribuZen a déjà Postgres.
 
 ```sql
--- Activer l'extension
+-- Activer l'extension (une fois par base)
 CREATE EXTENSION IF NOT EXISTS vector;
 
--- Créer la table
-CREATE TABLE documents (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  content TEXT NOT NULL,
-  embedding vector(768), -- Adapter selon le modèle d'embedding
-  metadata JSONB DEFAULT '{}',
-  created_at TIMESTAMPTZ DEFAULT NOW()
+-- Table : le texte, ses métadonnées, et son vecteur (768 dims = nomic-embed-text)
+CREATE TABLE activity_chunks (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  activity_id TEXT NOT NULL,
+  content    TEXT NOT NULL,
+  embedding  vector(768) NOT NULL
 );
 
--- Index HNSW pour la recherche rapide
-CREATE INDEX ON documents
-  USING hnsw (embedding vector_cosine_ops)
-  WITH (m = 16, ef_construction = 64);
+-- Index HNSW pour la recherche approx. rapide, distance cosinus
+CREATE INDEX ON activity_chunks
+  USING hnsw (embedding vector_cosine_ops);
+```
 
--- Recherche de similarité
-SELECT id, content, metadata,
+pgvector fournit trois opérateurs de distance :
+
+| Opérateur | Distance | Usage |
+|-----------|----------|-------|
+| `<->` | L2 (euclidienne) | vecteurs non normalisés |
+| `<=>` | **cosinus** | **RAG (recommandé)** — compare le sens, pas la magnitude |
+| `<#>` | produit interne négatif | vecteurs normalisés, perf |
+
+On utilise `<=>`. Il renvoie une **distance** (0 = identique) ; la **similarité** est `1 - (embedding <=> query)`.
+
+### 2.6 Retrieval — top-k et seuil
+
+La requête embed la question, puis demande à pgvector les **k plus proches** :
+
+```sql
+-- $1 = vecteur de la question (ex: '[0.12, -0.03, ...]')
+SELECT activity_id, content,
        1 - (embedding <=> $1::vector) AS similarity
-FROM documents
-ORDER BY embedding <=> $1::vector
-LIMIT 5;
+FROM activity_chunks
+ORDER BY embedding <=> $1::vector   -- distance croissante = plus proche d'abord
+LIMIT 5;                            -- top-k
 ```
 
-### Comparaison des vector stores
+> **Piège d'index :** pgvector n'utilise l'index HNSW que si tu **ORDER BY l'opérateur de distance** ET que tu poses un `LIMIT`. Un `WHERE similarity > 0.5` seul ne l'utilise pas.
 
-| Solution | Type | Setup | Scalabilité | Cas d'usage |
-|----------|------|-------|-------------|-------------|
-| Array en mémoire | In-process | Aucun | < 10K docs | Prototypage, tests |
-| Chroma | Serveur léger | Docker simple | < 1M docs | Projets moyens |
-| pgvector | Extension PG | PostgreSQL existant | < 10M docs | Apps en production avec PG |
-| Pinecone | SaaS cloud | API key | Illimité | Grande échelle, serverless |
-| Weaviate | Serveur | Docker | < 100M docs | Recherche avancée |
+- **top-k** : nombre de chunks renvoyés. Départ : `k = 5`. Trop haut → bruit ; trop bas → info manquante.
+- **seuil (threshold)** : similarité minimale pour garder un chunk (ex. 0,3). Filtre les résultats hors-sujet quand la base n'a rien de pertinent — évite d'injecter du bruit.
+
+### 2.7 Augmentation — le prompt qui ancre Claude
+
+On colle les chunks récupérés dans le prompt, avec une **consigne stricte** : répondre **uniquement** depuis ce contexte, et dire quand l'info manque.
+
+```ts
+function buildAugmentedPrompt(question: string, chunks: RetrievedChunk[]): string {
+  const contexte = chunks
+    .map((c, i) => `[Source ${i + 1}] ${c.content}`)
+    .join('\n');
+  return [
+    '## Contexte (catalogue TribuZen)',
+    contexte,
+    '',
+    '## Question',
+    question,
+  ].join('\n');
+}
+
+const SYSTEM = `Tu es l'assistant famille de TribuZen.
+Réponds UNIQUEMENT à partir des activités du contexte ci-dessous.
+N'invente aucune activité, aucun prix, aucun lieu.
+Si le contexte ne contient rien de pertinent, dis-le clairement.
+Cite chaque activité utilisée avec sa [Source N].`;
+```
+
+Trois leviers anti-hallucination dans ce prompt :
+
+1. **« UNIQUEMENT à partir du contexte »** — interdit l'invention.
+2. **« Si rien de pertinent, dis-le »** — autorise le « je ne sais pas », meilleure sortie qu'une hallucination.
+3. **Citer les sources** — rend la réponse vérifiable et traçable.
+
+### 2.8 Génération — Claude lit le contexte
+
+On appelle la Messages API (module 04) avec le `system` strict et le prompt augmenté :
+
+```ts
+import Anthropic from '@anthropic-ai/sdk';
+const client = new Anthropic(); // lit ANTHROPIC_API_KEY
+
+async function generate(question: string, chunks: RetrievedChunk[]): Promise<string> {
+  const res = await client.messages.create({
+    model: 'claude-opus-4-8',
+    max_tokens: 1024,
+    system: SYSTEM,
+    messages: [{ role: 'user', content: buildAugmentedPrompt(question, chunks) }],
+  });
+  return res.content.find((b) => b.type === 'text')?.text ?? '';
+}
+```
+
+Claude ne « sait » toujours rien du catalogue : il **rédige à partir des 5 fiches** qu'on lui a servies. Change le catalogue en base, ré-indexe, et la réponse suit — sans toucher au modèle.
+
+### 2.9 Limites du RAG fondamental
+
+Ce pipeline marche, mais il a des angles morts (→ module 14) :
+
+- La recherche **purement vectorielle** rate les correspondances de mots exacts (noms propres, codes) → **hybrid search** (vectoriel + BM25).
+- Les top-k bruts ne sont pas re-triés par pertinence fine → **reranking** (cross-encoder).
+- Un chunk isolé perd le contexte de son document parent → **parent-child chunking**.
+- « Ça marche » n'est pas « ça marche bien » : sans mesure (précision, recall, fidélité) tu pilotes à l'aveugle → **évaluation RAGAS**.
 
 ---
 
-## 6. Retrieval : retrouver les chunks pertinents
+## 3. Worked examples
 
-### Similarity search
+### Exemple 1 — Pipeline RAG complet sur les activités TribuZen (résout le §1)
 
-La recherche de similarité trouve les chunks dont l'embedding est le plus proche de celui de la question.
+```ts
+// rag.ts — indexation + requête, bout en bout
+import Anthropic from '@anthropic-ai/sdk';
+import { Pool } from 'pg';
 
-```typescript
-async function retrieve(
-  query: string,
-  store: InMemoryVectorStore,
-  topK = 5,
-  threshold = 0.3
-): Promise<Array<StoredChunk & { score: number }>> {
-  // 1. Embedder la question
-  const queryEmbedding = await embedText(query);
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const anthropic = new Anthropic(); // lit ANTHROPIC_API_KEY
 
-  // 2. Chercher les chunks les plus similaires
-  const results = await store.search(queryEmbedding, topK, threshold);
-
-  console.log(`[Retrieval] Question: "${query}"`);
-  console.log(`[Retrieval] ${results.length} chunks trouvés (seuil: ${threshold})`);
-
-  for (const result of results) {
-    console.log(`  - Score: ${result.score.toFixed(3)} | Source: ${result.metadata.source}`);
-  }
-
-  return results;
+interface Activity {
+  id: string; name: string; category: string; price_eur: number; indoor: boolean;
 }
-```
+interface RetrievedChunk { activity_id: string; content: string; similarity: number; }
 
-### Top-K et threshold
-
-| Paramètre | Effet | Valeur typique |
-|-----------|-------|----------------|
-| top-K | Nombre maximum de chunks retournés | 3-10 |
-| threshold | Score minimum de similarité | 0.3-0.5 |
-
-```typescript
-// Top-K élevé + threshold bas → plus de chunks, plus de bruit
-const lotsOfResults = await store.search(queryEmbedding, 20, 0.1);
-
-// Top-K bas + threshold haut → moins de chunks, plus précis
-const preciseResults = await store.search(queryEmbedding, 3, 0.5);
-```
-
-**Conseil** : commencez avec `topK = 5` et `threshold = 0.3`, puis ajustez en mesurant la qualité des réponses.
-
----
-
-## 7. Augmented Prompt : injecter le contexte
-
-### Construction du prompt augmenté
-
-```typescript
-function buildAugmentedPrompt(
-  question: string,
-  chunks: Array<{ content: string; metadata: { source: string } }>,
-  systemInstruction?: string
-): string {
-  const contextBlock = chunks
-    .map((chunk, i) => `[Source ${i + 1}: ${chunk.metadata.source}]\n${chunk.content}`)
-    .join("\n\n---\n\n");
-
-  const system = systemInstruction || `Tu es un assistant documentaire.
-Réponds UNIQUEMENT en te basant sur le contexte fourni ci-dessous.
-Si le contexte ne contient pas l'information demandée, dis-le clairement.
-Cite tes sources en utilisant [Source N].`;
-
-  return `${system}
-
-## Contexte
-
-${contextBlock}
-
-## Question
-
-${question}
-
-## Réponse`;
-}
-```
-
-### Exemple de prompt augmenté généré
-
-```
-Tu es un assistant documentaire.
-Réponds UNIQUEMENT en te basant sur le contexte fourni ci-dessous.
-Si le contexte ne contient pas l'information demandée, dis-le clairement.
-Cite tes sources en utilisant [Source N].
-
-## Contexte
-
-[Source 1: nestjs-modules.md]
-Un module NestJS est une classe annotée avec @Module().
-Chaque application a au moins un module racine (AppModule).
-Les modules organisent le code en domaines fonctionnels.
-
----
-
-[Source 2: nestjs-providers.md]
-Les providers sont des classes injectables annotées avec @Injectable().
-Ils sont déclarés dans le tableau providers d'un @Module().
-
-## Question
-
-Comment créer un module NestJS avec un service ?
-
-## Réponse
-```
-
-### Bonnes pratiques pour le prompt augmenté
-
-1. **Instruction claire** : dire au LLM de se baser uniquement sur le contexte
-2. **Numéroter les sources** : facilite les citations dans la réponse
-3. **Séparateurs visuels** : `---` entre les chunks pour les distinguer
-4. **Question en dernier** : le LLM porte plus d'attention au début et à la fin du prompt
-5. **Limiter la taille** : si trop de chunks, tronquer les moins pertinents
-
----
-
-## 8. Implémentation complète en TypeScript
-
-### Le pipeline RAG de A à Z
-
-```typescript
-import { readFileSync, readdirSync } from "fs";
-import { join } from "path";
-
-// ─── Types ───────────────────────────────────────────────────────
-
-interface Chunk {
-  content: string;
-  metadata: {
-    source: string;
-    chunkIndex: number;
-  };
-}
-
-interface StoredChunk extends Chunk {
-  id: string;
-  embedding: number[];
-}
-
-interface SearchResult extends StoredChunk {
-  score: number;
-}
-
-interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
-
-interface OllamaResponse {
-  message: { content: string };
-}
-
-// ─── Embedding avec Ollama ───────────────────────────────────────
-
+// ── Embedding (Ollama, nomic-embed-text, 768 dims) ──────────────────
 async function embed(text: string): Promise<number[]> {
-  const response = await fetch("http://localhost:11434/api/embeddings", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: "nomic-embed-text",
-      prompt: text,
-    }),
+  const res = await fetch('http://localhost:11434/api/embed', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'nomic-embed-text', input: text }),
   });
-  const data = await response.json();
-  return data.embedding;
+  if (!res.ok) throw new Error(`Embed échoué : ${res.status}`);
+  const data = (await res.json()) as { embeddings: number[][] };
+  return data.embeddings[0];
 }
 
-// ─── Similarité cosinus ──────────────────────────────────────────
-
-function cosine(a: number[], b: number[]): number {
-  let dot = 0, normA = 0, normB = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
-  }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB);
-  return denom === 0 ? 0 : dot / denom;
+function activityToText(a: Activity): string {
+  const prix = a.price_eur === 0 ? 'gratuit' : `${a.price_eur} €`;
+  const lieu = a.indoor ? 'intérieur' : 'extérieur';
+  return `${a.name}. Catégorie : ${a.category}. Prix : ${prix}. ${lieu}.`;
 }
 
-// ─── Vector Store en mémoire ─────────────────────────────────────
-
-class VectorStore {
-  private items: StoredChunk[] = [];
-
-  async add(chunk: Chunk): Promise<void> {
-    const embedding = await embed(chunk.content);
-    this.items.push({
-      ...chunk,
-      id: crypto.randomUUID(),
-      embedding,
-    });
+// ── INDEXATION : chunk (1 activité = 1 chunk) → embed → store ────────
+async function indexActivities(activities: Activity[]): Promise<void> {
+  for (const a of activities) {
+    const content = activityToText(a);
+    const vec = await embed(content);
+    // pgvector attend le vecteur au format texte '[a,b,c]'
+    await pool.query(
+      `INSERT INTO activity_chunks (activity_id, content, embedding)
+       VALUES ($1, $2, $3::vector)`,
+      [a.id, content, `[${vec.join(',')}]`],
+    );
   }
-
-  async search(query: string, topK = 5): Promise<SearchResult[]> {
-    const queryVec = await embed(query);
-    return this.items
-      .map(item => ({ ...item, score: cosine(queryVec, item.embedding) }))
-      .sort((a, b) => b.score - a.score)
-      .slice(0, topK);
-  }
-
-  get size(): number {
-    return this.items.length;
-  }
+  console.log(`${activities.length} activités indexées`);
 }
 
-// ─── Chunking récursif simplifié ─────────────────────────────────
-
-function chunkText(text: string, source: string, maxSize = 500, overlap = 50): Chunk[] {
-  const paragraphs = text.split(/\n\n+/);
-  const chunks: Chunk[] = [];
-  let current = "";
-  let index = 0;
-
-  for (const para of paragraphs) {
-    if (current.length + para.length > maxSize && current.length > 0) {
-      chunks.push({
-        content: current.trim(),
-        metadata: { source, chunkIndex: index },
-      });
-      // Overlap : garder la fin du chunk précédent
-      current = current.slice(-overlap) + "\n\n" + para;
-      index++;
-    } else {
-      current += (current ? "\n\n" : "") + para;
-    }
-  }
-
-  if (current.trim().length > 0) {
-    chunks.push({
-      content: current.trim(),
-      metadata: { source, chunkIndex: index },
-    });
-  }
-
-  return chunks;
+// ── REQUÊTE : embed → retrieve (top-k) → augment → generate ─────────
+async function retrieve(question: string, k = 5, threshold = 0.3): Promise<RetrievedChunk[]> {
+  const qvec = await embed(question);
+  const { rows } = await pool.query(
+    `SELECT activity_id, content,
+            1 - (embedding <=> $1::vector) AS similarity
+     FROM activity_chunks
+     ORDER BY embedding <=> $1::vector
+     LIMIT $2`,
+    [`[${qvec.join(',')}]`, k],
+  );
+  return (rows as RetrievedChunk[]).filter((r) => r.similarity >= threshold);
 }
 
-// ─── Charger des fichiers Markdown ───────────────────────────────
+const SYSTEM = `Tu es l'assistant famille de TribuZen.
+Réponds UNIQUEMENT à partir des activités du contexte ci-dessous.
+N'invente aucune activité, aucun prix, aucun lieu.
+Si le contexte ne contient rien de pertinent, dis-le clairement.
+Cite chaque activité utilisée avec sa [Source N].`;
 
-function loadMarkdownFiles(directory: string): Chunk[] {
-  const files = readdirSync(directory).filter(f => f.endsWith(".md"));
-  const allChunks: Chunk[] = [];
-
-  for (const file of files) {
-    const content = readFileSync(join(directory, file), "utf-8");
-    const chunks = chunkText(content, file);
-    allChunks.push(...chunks);
-    console.log(`📄 ${file} → ${chunks.length} chunks`);
+async function ask(question: string): Promise<string> {
+  const chunks = await retrieve(question);
+  if (chunks.length === 0) {
+    return "Aucune activité du catalogue ne correspond à cette demande.";
   }
-
-  console.log(`Total : ${allChunks.length} chunks`);
-  return allChunks;
-}
-
-// ─── Générer une réponse avec Ollama ─────────────────────────────
-
-async function generateResponse(messages: ChatMessage[]): Promise<string> {
-  const response = await fetch("http://localhost:11434/api/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: "mistral",
-      messages,
-      stream: false,
-    }),
+  const contexte = chunks.map((c, i) => `[Source ${i + 1}] ${c.content}`).join('\n');
+  const res = await anthropic.messages.create({
+    model: 'claude-opus-4-8',
+    max_tokens: 1024,
+    system: SYSTEM,
+    messages: [{
+      role: 'user',
+      content: `## Contexte (catalogue TribuZen)\n${contexte}\n\n## Question\n${question}`,
+    }],
   });
-  const data = (await response.json()) as OllamaResponse;
-  return data.message.content;
+  return res.content.find((b) => b.type === 'text')?.text ?? '';
 }
 
-// ─── Pipeline RAG complet ────────────────────────────────────────
-
-async function ragQuery(
-  store: VectorStore,
-  question: string,
-  topK = 5
-): Promise<string> {
-  console.log(`\n🔍 Question : "${question}"`);
-
-  // 1. Retrieval
-  const results = await store.search(question, topK);
-  console.log(`📚 ${results.length} chunks trouvés :`);
-  results.forEach((r, i) => {
-    console.log(`   ${i + 1}. [${r.score.toFixed(3)}] ${r.metadata.source} #${r.metadata.chunkIndex}`);
-  });
-
-  // 2. Construire le prompt augmenté
-  const context = results
-    .map((r, i) => `[Source ${i + 1}: ${r.metadata.source}]\n${r.content}`)
-    .join("\n\n---\n\n");
-
-  const messages: ChatMessage[] = [
-    {
-      role: "system",
-      content: `Tu es un assistant documentaire technique.
-Réponds UNIQUEMENT en te basant sur le contexte fourni.
-Si le contexte ne contient pas l'information, dis "Je n'ai pas trouvé cette information dans la documentation."
-Cite tes sources avec [Source N].`,
-    },
-    {
-      role: "user",
-      content: `## Contexte\n\n${context}\n\n## Question\n\n${question}`,
-    },
-  ];
-
-  // 3. Génération
-  const answer = await generateResponse(messages);
-  console.log(`\n💬 Réponse :\n${answer}`);
-
-  return answer;
-}
-
-// ─── Main ────────────────────────────────────────────────────────
-
+// ── Démo ────────────────────────────────────────────────────────────
 async function main() {
-  const store = new VectorStore();
-
-  // Phase d'ingestion
-  console.log("=== Phase d'ingestion ===");
-  const chunks = loadMarkdownFiles("./docs");
-
-  console.log("\nEmbedding des chunks...");
-  for (const chunk of chunks) {
-    await store.add(chunk);
-    process.stdout.write(".");
-  }
-  console.log(`\n✅ ${store.size} chunks indexés\n`);
-
-  // Phase de requête
-  console.log("=== Phase de requête ===");
-  await ragQuery(store, "Comment créer un module NestJS ?");
-  await ragQuery(store, "Quelle est la différence entre un provider et un controller ?");
+  const catalogue: Activity[] = [
+    { id: 'a1', name: 'Sentier des Trois Lacs', category: 'nature', price_eur: 0, indoor: false },
+    { id: 'a2', name: 'Accrobranche du Bois Joli', category: 'nature', price_eur: 18, indoor: false },
+    { id: 'a3', name: 'Musée des Sciences', category: 'culture', price_eur: 8, indoor: true },
+    { id: 'a4', name: 'Cascade du Moulin', category: 'nature', price_eur: 0, indoor: false },
+    { id: 'a5', name: 'Ferme pédagogique', category: 'nature', price_eur: 4, indoor: false },
+  ];
+  await indexActivities(catalogue);
+  console.log(await ask('Quelles sorties nature pas chères ce week-end ?'));
+  await pool.end();
 }
-
 main().catch(console.error);
 ```
 
-### Exécution
+**Ce que fait ce code, pas à pas :**
+1. `indexActivities` — chaque activité devient un texte, est embeddée (768 dims), et stockée avec son vecteur dans pgvector.
+2. `retrieve` — la question est embeddée dans le **même** espace, pgvector renvoie les 5 plus proches par distance cosinus `<=>`, filtrées au seuil 0,3.
+3. `ask` — les chunks sont injectés dans le prompt sous `## Contexte`, avec un `system` qui **interdit l'invention** ; Claude rédige depuis ces fiches. Pour « nature pas chères », il retourne a1/a4 (gratuit) et a5 (4 €) — les **vraies** activités, pas les hallucinations du §1.
 
-```bash
-# Pré-requis : Ollama en cours d'exécution avec les modèles
-ollama pull nomic-embed-text
-ollama pull mistral
+### Exemple 2 — La question sans réponse
 
-# Exécuter le pipeline
-npx tsx rag-pipeline.ts
+```ts
+console.log(await ask('Y a-t-il un cours de plongée sous-marine ?'));
+```
+
+Aucune activité de plongée dans le catalogue. Deux protections se cumulent :
+- Le **seuil** (0,3) écarte les chunks trop peu similaires → `retrieve` peut renvoyer `[]` → réponse « Aucune activité… » sans même appeler Claude (économie de tokens).
+- Si des chunks passent quand même le seuil sans être pertinents, le **system prompt** (« si rien de pertinent, dis-le ») pousse Claude au « je ne sais pas » plutôt qu'à inventer.
+
+C'est le cœur du RAG : mieux vaut un « je n'ai pas trouvé » qu'une activité inventée.
+
+---
+
+## 4. Pièges & misconceptions
+
+### PIÈGE #1 — Deux modèles d'embedding différents (indexation vs requête)
+
+Embedder le catalogue avec `nomic-embed-text` (768 dims) puis la question avec Voyage `voyage-4` (1024 dims) : les vecteurs vivent dans des espaces **incomparables**, la recherche renvoie du hasard (et pgvector lève même une erreur de dimension). **Un seul modèle**, des deux côtés. Changer de modèle impose de **ré-indexer toute la base**.
+
+### PIÈGE #2 — Croire que le RAG « apprend » au modèle
+
+Le RAG **ne modifie pas** les poids de Claude. Il ne « sait » rien de plus après ; il **lit** le contexte à chaque requête. Corollaire : mets à jour le catalogue en base + ré-indexe, et la réponse suit immédiatement — aucun ré-entraînement. Ne confonds pas RAG (contexte à la requête) et fine-tuning (poids modifiés).
+
+### PIÈGE #3 — Distance vs similarité inversées
+
+`<=>` renvoie une **distance** cosinus : **0 = identique**, plus c'est **petit**, plus c'est proche. La **similarité** est `1 - distance`. D'où `ORDER BY embedding <=> $1` (croissant = meilleurs d'abord) mais `similarity DESC` si tu tries sur la similarité. Inverser le sens du tri renvoie les chunks les **moins** pertinents.
+
+### PIÈGE #4 — Le prompt augmenté sans garde-fou
+
+Injecter le contexte sans consigne stricte laisse Claude **compléter** avec ses connaissances générales — il ré-hallucine des activités par-dessus les vraies. Le `system` doit imposer « UNIQUEMENT depuis le contexte » **et** autoriser explicitement le « je ne sais pas ». Sans les deux, le RAG fuit.
+
+### PIÈGE #5 — Index HNSW ignoré
+
+```sql
+-- ❌ N'utilise PAS l'index : pas d'ORDER BY distance, pas de LIMIT
+SELECT * FROM activity_chunks WHERE 1 - (embedding <=> $1) > 0.5;
+
+-- ✅ Utilise l'index HNSW
+SELECT * FROM activity_chunks ORDER BY embedding <=> $1::vector LIMIT 5;
+```
+
+pgvector ne passe par HNSW que sur un `ORDER BY <opérateur de distance> ... LIMIT k`. Sinon, scan séquentiel — lent sur gros volumes. Le seuil se filtre **après** (en SQL via une sous-requête, ou côté app).
+
+### PIÈGE #6 — Chunker trop fin des données déjà structurées
+
+Découper une fiche activité de 3 phrases en chunks de 100 caractères casse le sens (« Prix : » séparé de « 4 € »). Quand le domaine offre une unité sémantique (une activité, un article), **une unité = un chunk**. Le chunking agressif est pour le texte long non structuré.
+
+---
+
+## 5. Ancrage TribuZen
+
+Le RAG est le moteur de l'**assistant famille** de TribuZen : il branche Claude (module 04) sur le **vrai catalogue d'activités** au lieu de le laisser inventer.
+
+**Indexation** — un job (cron ou hook sur mutation du catalogue) sérialise chaque activité, l'embed et l'upsert dans `activity_chunks` (pgvector). TribuZen ayant déjà Postgres, aucune base vectorielle supplémentaire.
+
+**Requête** — l'endpoint `/api/assistant` (déjà streamé + tool use au module 04) gagne une étape `retrieve` **avant** l'appel à Claude : la question du parent est embeddée, les top-k activités récupérées, injectées dans le prompt augmenté. Le tool `search_activities` du module 04 devient la brique retrieval du RAG.
+
+**Anti-hallucination** — le `system` strict + les citations `[Source N]` rendent chaque suggestion vérifiable : le parent voit sur quelles activités réelles repose la réponse.
+
+Fichiers cibles dans `smaurier/tribuzen` :
+```
+tribuzen/
+  src/
+    server/
+      assistant/
+        rag/
+          embed.ts        ← embed() (Ollama en dev, Voyage en prod)
+          index.service.ts ← indexation : chunk → embed → upsert pgvector
+          retrieve.service.ts ← requête top-k pgvector (<=> cosinus)
+          prompt.ts        ← buildAugmentedPrompt + SYSTEM strict
+        assistant.service.ts ← retrieve puis generate (Claude)
+  prisma/
+    migrations/xxxx_pgvector/ ← CREATE EXTENSION vector + table activity_chunks + index HNSW
 ```
 
 ---
 
-## 9. Métriques de base pour évaluer un RAG
+## 6. Points clés
 
-### Les 3 métriques essentielles
+1. Le RAG répond à trois manques du modèle : données **privées**, données **fraîches**, **vérifiabilité** — sans réentraîner.
+2. Deux pipelines : **indexation** (chunk → embed → store) offline, **requête** (embed → retrieve → augment → generate) online.
+3. **Même modèle d'embedding** pour les documents et la question, sinon les espaces sont incomparables.
+4. Chunking : ~300–800 tokens + 10–20 % overlap pour du texte long ; pour des données structurées, **une unité sémantique = un chunk**.
+5. Vector store pgvector : `vector(N)`, index HNSW `vector_cosine_ops`, opérateur cosinus `<=>` (distance ; similarité = `1 - distance`).
+6. Retrieval : `ORDER BY embedding <=> $1 LIMIT k` (sinon l'index HNSW est ignoré) ; **top-k** (~5) et **seuil** (~0,3) pilotent bruit vs rappel.
+7. Prompt augmenté : consigne « UNIQUEMENT depuis le contexte » + autorisation du « je ne sais pas » + citations `[Source N]` = ancrage anti-hallucination.
+8. Génération : Claude (Messages API, module 04) rédige à partir des chunks ; il ne « connaît » pas les données, il les lit.
+9. Anthropic ne fournit pas d'embeddings → **Voyage AI** en prod, Ollama `nomic-embed-text` en local/dev.
+10. Limites → module 14 : hybrid search, reranking, parent-child chunking, évaluation RAGAS.
 
-| Métrique | Question | Calcul |
-|----------|----------|--------|
-| **Précision du contexte** | Les chunks récupérés sont-ils pertinents ? | Chunks pertinents / Total chunks |
-| **Recall du contexte** | A-t-on récupéré tous les chunks nécessaires ? | Chunks pertinents trouvés / Total pertinents existants |
-| **Fidélité (Faithfulness)** | La réponse est-elle fidèle au contexte ? | Affirmations supportées / Total affirmations |
+---
 
-### Évaluation simple en TypeScript
+## 7. Seeds Anki
 
-```typescript
-interface EvalCase {
-  question: string;
-  expectedAnswer: string;
-  relevantSources: string[]; // Les sources qui devraient être récupérées
-}
-
-interface EvalResult {
-  question: string;
-  contextPrecision: number;
-  contextRecall: number;
-  answerRelevancy: number; // Jugement humain ou LLM-as-judge
-}
-
-async function evaluateRAG(
-  store: VectorStore,
-  testCases: EvalCase[]
-): Promise<EvalResult[]> {
-  const results: EvalResult[] = [];
-
-  for (const testCase of testCases) {
-    const retrieved = await store.search(testCase.question, 5);
-    const retrievedSources = retrieved.map(r => r.metadata.source);
-
-    // Context Precision : combien de chunks récupérés sont pertinents ?
-    const relevantRetrieved = retrievedSources.filter(s =>
-      testCase.relevantSources.includes(s)
-    );
-    const precision = relevantRetrieved.length / retrievedSources.length;
-
-    // Context Recall : combien de sources pertinentes ont été trouvées ?
-    const recall = relevantRetrieved.length / testCase.relevantSources.length;
-
-    results.push({
-      question: testCase.question,
-      contextPrecision: precision,
-      contextRecall: recall,
-      answerRelevancy: 0, // À évaluer manuellement ou via LLM-as-judge
-    });
-  }
-
-  return results;
-}
-
-// Exemple de jeu de test
-const testCases: EvalCase[] = [
-  {
-    question: "Comment créer un module NestJS ?",
-    expectedAnswer: "Un module se crée avec @Module() decorator...",
-    relevantSources: ["nestjs-modules.md", "nestjs-getting-started.md"],
-  },
-  {
-    question: "Comment configurer une base de données PostgreSQL ?",
-    expectedAnswer: "TypeORM avec @nestjs/typeorm...",
-    relevantSources: ["nestjs-database.md", "typeorm-config.md"],
-  },
-];
 ```
-
-### Tableau de bord d'évaluation
-
-```typescript
-function printEvalReport(results: EvalResult[]): void {
-  console.log("\n╔══════════════════════════════════════════════════╗");
-  console.log("║           RAPPORT D'ÉVALUATION RAG              ║");
-  console.log("╠══════════════════════════════════════════════════╣");
-
-  let totalPrecision = 0;
-  let totalRecall = 0;
-
-  for (const result of results) {
-    console.log(`║ Q: ${result.question.slice(0, 45).padEnd(45)}   ║`);
-    console.log(`║   Précision: ${(result.contextPrecision * 100).toFixed(0)}%  Recall: ${(result.contextRecall * 100).toFixed(0)}%`.padEnd(51) + "║");
-    console.log("╠──────────────────────────────────────────────────╣");
-    totalPrecision += result.contextPrecision;
-    totalRecall += result.contextRecall;
-  }
-
-  const avgPrecision = totalPrecision / results.length;
-  const avgRecall = totalRecall / results.length;
-
-  console.log(`║ MOYENNE - Précision: ${(avgPrecision * 100).toFixed(0)}%  Recall: ${(avgRecall * 100).toFixed(0)}%`.padEnd(51) + "║");
-  console.log("╚══════════════════════════════════════════════════╝");
-}
+Quels trois manques du LLM le RAG comble-t-il ?|Les données privées (jamais vues à l'entraînement), les données fraîches (postérieures à la coupure) et la vérifiabilité (réponse sourcée). Le tout SANS réentraîner : le contexte est fourni au moment de la requête.
+Quelles sont les étapes des deux pipelines RAG ?|Indexation (offline) : chunk -> embed -> store. Requête (online) : embed -> retrieve -> augment -> generate. Les deux partagent le MÊME modèle d'embedding.
+Pourquoi faut-il le même modèle d'embedding à l'indexation et à la requête ?|Deux modèles produisent des espaces vectoriels incomparables (dimensions et géométrie différentes) : la recherche renverrait du hasard, ou pgvector lèverait une erreur de dimension. Changer de modèle impose de ré-indexer toute la base.
+Quel opérateur pgvector pour le RAG et que renvoie-t-il ?|L'opérateur cosinus <=>. Il renvoie une DISTANCE (0 = identique, plus petit = plus proche). La similarité vaut 1 - (embedding <=> query). Index HNSW avec vector_cosine_ops.
+Pourquoi une requête pgvector doit-elle être ORDER BY <=> ... LIMIT k ?|C'est la seule forme qui utilise l'index HNSW. Un WHERE similarity > seuil seul déclenche un scan séquentiel (lent). Le seuil se filtre après le top-k.
+Comment un prompt augmenté empêche-t-il l'hallucination ?|Trois leviers : consigne "réponds UNIQUEMENT depuis le contexte", autorisation explicite du "je ne sais pas si rien de pertinent", et citation des sources [Source N] pour la traçabilité. Sans garde-fou, Claude complète avec ses connaissances et ré-hallucine.
+Le RAG modifie-t-il le modèle ?|Non. Aucun poids n'est touché (contrairement au fine-tuning). Claude LIT le contexte à chaque requête. Mettre à jour la base + ré-indexer suffit pour changer les réponses.
+Comment chunker des données déjà structurées comme des fiches d'activité ?|Une unité sémantique = un chunk (une activité = un chunk). Le chunking fin (~300-800 tokens + overlap) est réservé au texte long non structuré ; l'appliquer à une fiche courte casse le sens.
+Anthropic fournit-il un modèle d'embedding ?|Non. Anthropic recommande officiellement Voyage AI (ex. voyage-4, 1024 dims). En local/dev on utilise Ollama nomic-embed-text (768 dims). Claude ne sert qu'à la génération.
 ```
 
 ---
 
-## 10. Limites du RAG fondamental
+## Pont vers le lab
 
-### Problèmes courants
-
-| Problème | Cause | Solution |
-|----------|-------|----------|
-| Hallucinations malgré le contexte | Le LLM extrapole au-delà du contexte | Instructions plus strictes, temperature=0 |
-| Chunks non pertinents | Mauvais chunking ou embedding | Améliorer le chunking, tester d'autres modèles d'embedding |
-| Context window overflow | Trop de chunks injectés | Limiter top-K, reranking, compression |
-| Réponses incomplètes | Chunks trop petits | Augmenter la taille des chunks, parent-child chunking |
-| Lenteur | Embedding à chaque requête | Cache des embeddings, index HNSW |
-| Données obsolètes | Pas de ré-indexation | Pipeline d'ingestion continue |
-
-### Quand le RAG fondamental ne suffit pas
-
-Le RAG fondamental atteint ses limites quand :
-
-1. **La recherche par similarité ne suffit pas** → Il faut du hybrid search (Module 14)
-2. **Les chunks manquent de contexte** → Parent-child chunking (Module 14)
-3. **Trop de bruit dans les résultats** → Reranking (Module 14)
-4. **Relations complexes entre documents** → GraphRAG (Module 14)
-5. **Besoin de conversation multi-tours** → Gestion de l'historique (Module 15)
-
----
-
-## 11. Exercices pratiques
-
-### Exercice 1 : Pipeline RAG minimal
-
-Créez un pipeline RAG qui :
-1. Charge 3-5 fichiers Markdown de documentation technique
-2. Les découpe avec le chunking récursif
-3. Embed chaque chunk avec Ollama (`nomic-embed-text`)
-4. Stocke dans un `InMemoryVectorStore`
-5. Permet de poser des questions et reçoit des réponses contextualisées
-
-### Exercice 2 : Comparaison de chunking
-
-Prenez un même document et comparez la qualité de retrieval avec :
-- Fixed-size chunking (300 chars)
-- Fixed-size chunking (800 chars)
-- Sentence-based chunking
-- Recursive chunking
-
-Pour chaque stratégie, posez 5 questions et mesurez la précision du contexte récupéré.
-
-### Exercice 3 : Évaluation
-
-Créez un jeu de test de 10 questions avec les réponses attendues et les sources pertinentes. Exécutez votre pipeline RAG et mesurez :
-- Context Precision
-- Context Recall
-- Fidélité de la réponse (jugement manuel)
-
----
-
-## Résumé du module
-
-| Concept | Point clé |
-|---------|-----------|
-| RAG | Donner au LLM l'accès à vos propres données au moment de la requête |
-| Chunking | Recursive chunking est le meilleur compromis pour commencer |
-| Chunk size | 300-800 tokens avec 10-20% d'overlap |
-| Embeddings | Ollama (gratuit, local) ou OpenAI (meilleure qualité, payant) |
-| Vector Store | Array en mémoire pour prototyper, pgvector pour la production |
-| Retrieval | top-K=5, threshold=0.3 comme point de départ |
-| Prompt augmenté | Instruction stricte + contexte numéroté + question |
-| Évaluation | Précision, recall, fidélité — mesurer avant d'optimiser |
-
-Le RAG fondamental est la base sur laquelle tout le reste se construit. Dans le module suivant, nous verrons comment dépasser ces limites avec des techniques avancées : hybrid search, reranking, parent-child chunking et GraphRAG.
-
----
-
-<!-- parcours-recommande -->
-
-::: tip Parcours recommandé
-1. **Screencast** : [screencast 13 rag fondamental](../screencasts/screencast-13-rag-fondamental.md)
-2. **Lab** : [lab-13-rag-fondamental](../labs/lab-13-rag-fondamental/README)
-3. **Quiz** : [quiz 13 rag fondamental](../quizzes/quiz-13-rag-fondamental.html)
-:::
+> Lab associé : `labs/lab-13-rag-fondamental/README.md`. Coder un RAG minimal **end-to-end** sur les activités TribuZen : docker-compose (Postgres+pgvector) fourni, embeddings Ollama, génération Claude via `@anthropic-ai/sdk`, requêtes pgvector via `pg`. Grille + coach + variante J+30. Zéro harnais simulé.

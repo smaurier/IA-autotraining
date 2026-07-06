@@ -1,914 +1,416 @@
-# Module 07 — Maths Essentielles pour l'IA
-
-> **Objectif** : Maîtriser les briques mathematiques indispensables pour comprendre les modules 08 (réseaux de neurones) et 09 (transformers). Aucun prérequis au-dela du niveau lycee.
-> **Difficulte** : ⭐⭐ (intermédiaire)
-> **Prérequis** : Module 01-06 (Utiliser l'IA) — aucune base math spécifique
-> **Duree estimee** : 3 heures
-
-<details>
-<summary>Rappel du module précédent</summary>
-
-1. **Qu'est-ce qu'un agent IA et en quoi differe-t-il d'un chatbot classique ?**
-   Un agent IA utilise un LLM pour decider quelle action executer, observer le resultat, et iterer jusqu'a atteindre un objectif. Contrairement a un chatbot qui repond au comptoir, un agent peut se lever, appeler des outils, et revenir avec une reponse complete.
-
-2. **Quel est le pattern central de l'orchestration d'agents (ReAct) ?**
-   Le cycle Thought (le LLM analyse la situation) → Action (appeler un outil) → Observation (analyser le resultat), repete jusqu'a obtenir une reponse finale. Chaque tour envoie l'historique complet au LLM.
-
-3. **A quoi servent les guardrails dans un systeme multi-agent ?**
-   Ils limitent les actions autorisees (outils bloques, timeout, nombre max d'iterations), demandent une confirmation humaine pour les actions sensibles (ecriture, deploiement), et empechent un agent de depasser son perimetre.
-
-</details>
-
+---
+titre: Maths essentielles pour comprendre les LLM
+cours: 18-ia
+notions: ["vecteur (number[])", "produit scalaire (dot product)", "norme L2", "similarité cosinus", "matrice (number[][])", "multiplication matrice-vecteur", "gradient et descente de gradient", "softmax et température", "log-vraisemblance (negative log-likelihood)"]
+outcomes:
+  - sait représenter une donnée IA comme vecteur et calculer un produit scalaire en TypeScript
+  - sait implémenter la similarité cosinus et l'utiliser pour comparer deux embeddings
+  - sait expliquer à quoi sert la multiplication matrice-vecteur dans une couche de neurones
+  - sait implémenter softmax (avec stabilité numérique) et décrire l'effet de la température
+  - sait relier la log-vraisemblance négative à la loss d'entraînement d'un LLM
+prerequis: [00-prerequis-et-paysage-ia, 01-prompting-fondamental, 02-prompting-avance, 03-assistants-code, 04-api-claude, 05-mcp-model-context-protocol, 06-agents-orchestration]
+next: 08-neural-network-from-scratch
+libs: []
+tribuzen: back-office TribuZen — service de matching qui classe les sorties par similarité cosinus entre le vecteur de profil d'une famille et le vecteur d'une activité
+last-reviewed: 2026-07
 ---
 
-> **⚠️ Changement de registre.** Après 6 modules pratiques (prompting, API, agents), tu passes aux fondamentaux mathematiques. C'est normal que le rythme change. Tu n'as PAS besoin de tout maîtriser pour continuer — comprendre l'intuition suffit. Les formules sont la pour ceux qui veulent aller plus loin. Si les maths te bloquent, lis le module en diagonal, fais le lab, et passe au module 08.
+# Maths essentielles pour comprendre les LLM
 
-## Pourquoi ce module maintenant ?
+> **Outcomes — tu sauras FAIRE :** représenter une donnée en vecteur et calculer un produit scalaire, implémenter la similarité cosinus pour comparer deux embeddings, expliquer la multiplication matrice-vecteur d'une couche, coder un softmax numériquement stable, et relier la log-vraisemblance à la loss d'un LLM.
+> **Difficulté :** :star::star:
+>
+> **Changement de registre.** Après 7 modules « utiliser l'IA » (prompting → API → MCP → agents), on ouvre le capot. Ce module ne contient **que** les maths qui reviennent dans le code des modules 08 (réseau de neurones) et 09 (transformer) : vecteurs, produit scalaire, cosinus, matrices, gradient, softmax, log-vraisemblance. Zéro maths gratuites, zéro démonstration formelle. Chaque brique arrive avec son `number[]` en TypeScript. Niveau lycée suffit.
 
-Dans les modules 01-06, vous avez **utilise** l'IA comme un outil : prompting, API, MCP, agents. Vous savez piloter la voiture.
+## 1. Cas concret d'abord
 
-A partir de maintenant, on ouvre le capot pour **comprendre le moteur**. Et le moteur de l'IA, c'est des maths — mais uniquement 5 concepts :
+Dans TribuZen, tu écris le service de **matching** du back-office : « quelles sorties proposer à la famille Martin ce week-end ? ». Chaque famille et chaque activité sont déjà transformées (par un modèle d'embedding — module 11) en un **vecteur** de nombres qui résume leurs caractéristiques : goût pour la nature, budget, âge des enfants, tolérance à la pluie…
 
-```
-Ce que vous savez deja                 Ce que ces maths vont debloquer
-─────────────────────────              ─────────────────────────────────
-Embeddings (Module 12)           ←──   Vecteurs, produit scalaire, cosine
-Similarite dans le RAG (13-15)   ←──   Distance euclidienne, cosine similarity
-Softmax / temperature (Module 01)←──   Fonctions d'activation, softmax
-"Le modele apprend" (concept)    ←──   Gradient descent, backpropagation
-"Loss" dans les logs d'entrainement←── Cross-entropy loss
-```
+Un collègue a laissé ce squelette — il « marche » mais classe n'importe comment :
 
-Chaque concept est lie a quelque chose que vous avez déjà utilise. Pas de maths abstraites — uniquement ce qui sert dans les modules suivants.
-
-> **Si vous etes presse** : les sections 1 (Vecteurs) et 3 (Fonctions d'activation / Softmax) sont les plus importantes. Les sections 4-5 (Derivees, Cross-entropy) sont nécessaires uniquement si vous comptez faire le module 08 (neural network from scratch).
-
----
-
-## Objectif du module
-
-Ce module couvre **uniquement** les maths nécessaires pour comprendre les réseaux de neurones et les transformers. Pas de théorie abstraite, pas de demonstrations formelles — juste ce dont vous avez besoin en tant que développeur JavaScript pour lire du code d'IA et comprendre ce qui se passe sous le capot.
-
-> Analogie : vous n'avez pas besoin de connaître la metallurgie pour conduire une voiture, mais comprendre le moteur vous aide a diagnostiquer les problèmes. C'est pareil ici.
-
----
-
-## Plan du module
-
-| Section | Concept | Pourquoi c'est utile |
-|---------|---------|---------------------|
-| 1 | Vecteurs | Les donnees en IA sont des vecteurs |
-| 2 | Matrices | Les transformations sont des multiplications matricielles |
-| 3 | Fonctions d'activation | Elles introduisent la non-linearite |
-| 4 | Derivees et gradient | Le moteur de l'apprentissage |
-| 5 | Cross-entropy loss | La fonction de cout des LLMs |
-
----
-
-## 1. Vecteurs — La brique de base
-
-### Qu'est-ce qu'un vecteur ?
-
-Un vecteur est simplement **une liste ordonnee de nombres**. En TypeScript, c'est un `number[]`.
-
-```
-Vecteur 2D :  [3, 4]         → un point dans un plan
-Vecteur 3D :  [1, 2, 3]      → un point dans l'espace
-Vecteur 768D: [0.12, -0.34, ...] → un embedding de mot
-```
-
-En IA, **tout est vecteur** :
-- Un pixel RGB est un vecteur `[r, g, b]`
-- Un mot tokenise est un vecteur de 768 ou 1536 dimensions (embedding)
-- Une phrase est une matrice (liste de vecteurs)
-
-### Representation visuelle
-
-```
-        y
-        ^
-        |     * (3, 4)
-   4    |    /
-        |   /
-   3    |  /
-        | /
-   2    |/
-        +-----------> x
-        0  1  2  3
-```
-
-### Implementation en TypeScript
-
-```typescript
+```ts
+// matching.ts — AVANT (le tri est faux)
 type Vector = number[];
 
-// --- Addition de vecteurs ---
-// Chaque element est additionne avec son correspondant
+const familleMartin: Vector = [0.9, 0.1, 0.8, 0.2]; // nature, ville, plein-air, budget
+const activites = [
+  { nom: 'Sentier des cascades', vec: [0.85, 0.15, 0.9, 0.3] },
+  { nom: 'Musée des sciences',   vec: [0.2, 0.9, 0.1, 0.4] },
+  { nom: 'Accrobranche',         vec: [0.8, 0.2, 0.95, 0.6] },
+];
+
+// Le collègue additionne les composantes… ça ne mesure RIEN de pertinent
+function score(a: Vector, b: Vector): number {
+  return a.reduce((s, v, i) => s + v + b[i], 0);
+}
+
+const classees = activites
+  .map((act) => ({ ...act, s: score(familleMartin, act.vec) }))
+  .sort((a, b) => b.s - a.s);
+```
+
+**Trois questions concrètes que ce module résout :**
+
+1. Comment mesurer que deux vecteurs « pointent dans la même direction » (mêmes goûts) plutôt que d'additionner des nombres sans sens ? → **produit scalaire** puis **similarité cosinus** (§2).
+2. Pourquoi comparer des **angles** (cosinus) plutôt que des **distances** quand une famille a des valeurs globalement plus grandes qu'une autre ? → §4.
+3. Comment transformer ces scores bruts en **probabilités** lisibles (« 62 % cascades, 30 % accrobranche, 8 % musée ») ? → **softmax** (§2.5).
+
+À la fin, le tri classera les Martin sur les cascades et l'accrobranche, pas sur le musée.
+
+---
+
+## 2. Théorie complète, concise
+
+### 2.1 Vecteur — la donnée de base
+
+Un vecteur est **une liste ordonnée de nombres**. En TypeScript, c'est un `number[]`. En IA, **tout est vecteur** : un pixel `[r, g, b]`, un mot devenu embedding de 768 ou 1536 dimensions, un profil famille TribuZen.
+
+```ts
+type Vector = number[];
+
+// Addition : composante par composante (même longueur obligatoire)
 function vectorAdd(a: Vector, b: Vector): Vector {
   if (a.length !== b.length) {
     throw new Error(`Dimensions incompatibles: ${a.length} vs ${b.length}`);
   }
-  return a.map((val, i) => val + b[i]);
+  return a.map((v, i) => v + b[i]);
 }
-
-// Exemple : deplacement dans l'espace
-const position: Vector = [1, 2];
-const deplacement: Vector = [3, -1];
-const nouvellePosition = vectorAdd(position, deplacement);
-// → [4, 1]
 ```
 
-> Analogie : additionner deux vecteurs, c'est comme suivre deux directions successives sur une carte. Allez 3 pas a l'est puis 4 pas au nord, c'est la même chose que le vecteur [3, 4].
+> **Analogie :** additionner deux vecteurs, c'est enchaîner deux déplacements sur une carte : 3 pas à l'est puis 4 pas au nord = le vecteur `[3, 4]`.
 
-### Produit scalaire (dot product)
+L'addition seule ne mesure aucune ressemblance (c'est le bug du §1). La ressemblance vient du produit scalaire.
 
-Le produit scalaire est **l'operation la plus importante en IA**. Il mesure a quel point deux vecteurs pointent dans la même direction.
+### 2.2 Produit scalaire (dot product)
 
-```typescript
-// --- Produit scalaire ---
-// Somme des produits element par element
+Le produit scalaire est **l'opération la plus importante en IA**. On multiplie les composantes deux à deux, puis on somme. Le résultat est **un seul nombre** : grand quand les deux vecteurs pointent dans la même direction, ~0 quand ils sont perpendiculaires (sans rapport), négatif quand ils s'opposent.
+
+```ts
 function dotProduct(a: Vector, b: Vector): number {
   if (a.length !== b.length) {
     throw new Error(`Dimensions incompatibles: ${a.length} vs ${b.length}`);
   }
-  return a.reduce((sum, val, i) => sum + val * b[i], 0);
+  return a.reduce((sum, v, i) => sum + v * b[i], 0);
 }
 
-// Exemple
-const queryVector: Vector = [1, 0, 1];
-const documentVector: Vector = [1, 1, 0];
-const similarite = dotProduct(queryVector, documentVector);
-// → 1*1 + 0*1 + 1*0 = 1
+// [1, 0, 1] · [1, 1, 0] = 1*1 + 0*1 + 1*0 = 1
 ```
 
+Formule :
+
 ```
-Produit scalaire — calcul pas a pas :
-
-  a = [1, 0, 1]
-  b = [1, 1, 0]
-
-  1*1 = 1
-  0*1 = 0
-  1*0 = 0
-       ───
-  sum = 1
+a · b = a₁·b₁ + a₂·b₂ + … + aₙ·bₙ
 ```
 
-Le produit scalaire est au coeur du mécanisme d'**attention** dans les transformers : c'est comme ça qu'un token "regarde" les autres tokens.
+C'est le cœur du mécanisme d'**attention** des transformers (module 09) : un token « regarde » les autres via des produits scalaires entre vecteurs *query* et *key*.
 
-### Norme d'un vecteur
+### 2.3 Norme L2 — la longueur d'un vecteur
 
-La norme mesure la **longueur** d'un vecteur. C'est le théorème de Pythagore generalise.
+La norme mesure la **longueur** du vecteur : c'est Pythagore généralisé (racine de la somme des carrés).
 
-```typescript
-// --- Norme euclidienne (L2) ---
+```ts
 function norm(v: Vector): number {
-  return Math.sqrt(v.reduce((sum, val) => sum + val * val, 0));
+  return Math.sqrt(v.reduce((sum, x) => sum + x * x, 0));
 }
 
-// Exemple : le vecteur [3, 4] a une norme de 5
-// √(3² + 4²) = √(9 + 16) = √25 = 5
-console.log(norm([3, 4])); // → 5
+// norm([3, 4]) = √(9 + 16) = √25 = 5
 ```
 
-```
-Norme — theoreme de Pythagore :
+On a la relation clé : `a · b = ‖a‖ · ‖b‖ · cos(θ)`, où `θ` est l'angle entre les deux vecteurs. C'est de là que sort la similarité cosinus.
 
-        |  /|
-        | / |
-   5    |/  | 4
-        |   |
-        +---+
-          3
+### 2.4 Similarité cosinus — comparer des directions
 
-  √(3² + 4²) = √(9+16) = √25 = 5
-```
+En isolant `cos(θ)` dans la relation ci-dessus, on obtient la **similarité cosinus** : le produit scalaire **normalisé** par les deux longueurs. Elle mesure l'**angle** entre deux vecteurs, indépendamment de leur taille. C'est **la métrique standard** pour comparer des embeddings (et le bon score pour le matching TribuZen).
 
-### Distance euclidienne
-
-La distance entre deux vecteurs mesure a quel point ils sont **différents**.
-
-```typescript
-// --- Distance euclidienne ---
-function euclideanDistance(a: Vector, b: Vector): number {
-  if (a.length !== b.length) {
-    throw new Error(`Dimensions incompatibles`);
-  }
-  const squaredDiffs = a.map((val, i) => (val - b[i]) ** 2);
-  return Math.sqrt(squaredDiffs.reduce((sum, val) => sum + val, 0));
-}
-
-// Exemple : distance entre deux embeddings de mots
-const chatEmbedding: Vector = [0.9, 0.1, 0.8];
-const felinEmbedding: Vector = [0.85, 0.15, 0.75];
-const voitureEmbedding: Vector = [0.1, 0.9, 0.2];
-
-console.log(euclideanDistance(chatEmbedding, felinEmbedding));
-// → 0.087 (tres proches — meme champ semantique)
-
-console.log(euclideanDistance(chatEmbedding, voitureEmbedding));
-// → 1.22 (eloignes — champs semantiques differents)
-```
-
-### Similarite cosinus
-
-La similarite cosinus mesure l'**angle** entre deux vecteurs, independamment de leur longueur. C'est la metrique standard pour comparer des embeddings.
-
-```typescript
-// --- Similarite cosinus ---
+```ts
 function cosineSimilarity(a: Vector, b: Vector): number {
-  const dot = dotProduct(a, b);
-  const normA = norm(a);
-  const normB = norm(b);
-  if (normA === 0 || normB === 0) return 0;
-  return dot / (normA * normB);
+  const nA = norm(a);
+  const nB = norm(b);
+  if (nA === 0 || nB === 0) return 0; // vecteur nul : pas de direction définie
+  return dotProduct(a, b) / (nA * nB);
 }
-
-// Resultat entre -1 et 1
-// 1  = meme direction (tres similaires)
-// 0  = perpendiculaires (pas de rapport)
-// -1 = opposes (sens contraire)
-
-const roi: Vector = [0.9, 0.1, 0.8, 0.2];
-const reine: Vector = [0.85, 0.15, 0.82, 0.18];
-const banane: Vector = [0.1, 0.9, 0.05, 0.95];
-
-console.log(cosineSimilarity(roi, reine));   // → 0.998 (tres similaires)
-console.log(cosineSimilarity(roi, banane));   // → 0.31  (peu similaires)
 ```
 
-```
-Similarite cosinus — intuition visuelle :
-
-       B (banane)
-      /
-     /  angle = 72°  →  cos(72°) ≈ 0.31
-    /
-   +────────── A (roi)
-    \
-     \ angle = 3°   →  cos(3°) ≈ 0.998
-      \
-       C (reine)
-```
-
----
-
-## 2. Matrices — Les transformations
-
-### Qu'est-ce qu'une matrice ?
-
-Une matrice est un **tableau rectangulaire de nombres**. En TypeScript, c'est un `number[][]`.
-
-```typescript
-type Matrix = number[][];
-
-// Matrice 2x3 (2 lignes, 3 colonnes)
-const W: Matrix = [
-  [1, 2, 3],
-  [4, 5, 6],
-];
-```
-
-En IA, les **poids** d'un réseau de neurones sont stockes dans des matrices. Quand on dit qu'un modèle a 7 milliards de paramètres (comme Llama 3.1 8B), ce sont 7 milliards de nombres dans des matrices.
-
-### Transposee
-
-La transposee echange les lignes et les colonnes.
-
-```typescript
-// --- Transposee ---
-function transpose(m: Matrix): Matrix {
-  const rows = m.length;
-  const cols = m[0].length;
-  const result: Matrix = Array.from({ length: cols }, () =>
-    new Array(rows).fill(0)
-  );
-  for (let i = 0; i < rows; i++) {
-    for (let j = 0; j < cols; j++) {
-      result[j][i] = m[i][j];
-    }
-  }
-  return result;
-}
-
-// Exemple
-const original: Matrix = [
-  [1, 2, 3],
-  [4, 5, 6],
-];
-const transposee = transpose(original);
-// → [[1, 4],
-//    [2, 5],
-//    [3, 6]]
-```
+Formule :
 
 ```
-Transposee — rotation des axes :
+cos(a, b) = (a · b) / (‖a‖ · ‖b‖)
 
-  Original (2x3)       Transposee (3x2)
-  ┌─────────────┐      ┌─────────┐
-  │  1   2   3  │      │  1   4  │
-  │  4   5   6  │  →   │  2   5  │
-  └─────────────┘      │  3   6  │
-                        └─────────┘
+  =  1  → même direction (très similaires)
+  =  0  → perpendiculaires (aucun rapport)
+  = -1  → sens opposés
 ```
 
-### Multiplication matrice-vecteur
+Différence avec la **distance euclidienne** (`√Σ(aᵢ-bᵢ)²`, la longueur du segment entre deux points) : la distance croît si un vecteur est simplement « plus grand », même goûts identiques. Le cosinus ignore la magnitude et ne regarde que la direction — d'où son usage pour les embeddings, dont seule l'orientation porte le sens.
 
-C'est **l'operation fondamentale** dans un réseau de neurones. Chaque couche transforme un vecteur d'entree en un vecteur de sortie via une multiplication matricielle.
+### 2.5 Softmax — des scores bruts aux probabilités
 
-```typescript
-// --- Multiplication matrice × vecteur ---
-function matVecMul(m: Matrix, v: Vector): Vector {
-  if (m[0].length !== v.length) {
-    throw new Error(
-      `Dimensions incompatibles: matrice ${m.length}x${m[0].length} × vecteur ${v.length}`
-    );
-  }
-  return m.map((row) => dotProduct(row, v));
-}
+Softmax transforme un vecteur de scores bruts (les *logits*) en **probabilités qui somment à 1**. C'est la dernière couche de tout LLM : elle donne la probabilité de chaque token suivant. On l'utilise aussi pour présenter les scores de matching TribuZen en pourcentages.
 
-// Exemple : une couche de neurones
-// 3 entrees → 2 sorties
-const poids: Matrix = [
-  [0.5, -0.3, 0.8],  // neurone 1
-  [0.1, 0.7, -0.2],  // neurone 2
-];
-const entree: Vector = [1.0, 0.5, 0.3];
-
-const sortie = matVecMul(poids, entree);
-// neurone 1 : 0.5*1.0 + (-0.3)*0.5 + 0.8*0.3 = 0.5 - 0.15 + 0.24 = 0.59
-// neurone 2 : 0.1*1.0 + 0.7*0.5 + (-0.2)*0.3 = 0.1 + 0.35 - 0.06 = 0.39
-// → [0.59, 0.39]
-```
-
-```
-Multiplication matrice × vecteur — schema :
-
-  Poids (2×3)         Entree (3)      Sortie (2)
-  ┌───────────────┐   ┌─────┐         ┌──────┐
-  │ 0.5 -0.3  0.8│ × │ 1.0 │    =    │ 0.59 │
-  │ 0.1  0.7 -0.2│   │ 0.5 │         │ 0.39 │
-  └───────────────┘   │ 0.3 │         └──────┘
-                      └─────┘
-```
-
-### Multiplication matrice × matrice
-
-```typescript
-// --- Multiplication matrice × matrice ---
-function matMul(a: Matrix, b: Matrix): Matrix {
-  const rowsA = a.length;
-  const colsA = a[0].length;
-  const colsB = b[0].length;
-
-  if (colsA !== b.length) {
-    throw new Error(
-      `Dimensions incompatibles: ${rowsA}x${colsA} × ${b.length}x${colsB}`
-    );
-  }
-
-  const result: Matrix = Array.from({ length: rowsA }, () =>
-    new Array(colsB).fill(0)
-  );
-
-  for (let i = 0; i < rowsA; i++) {
-    for (let j = 0; j < colsB; j++) {
-      for (let k = 0; k < colsA; k++) {
-        result[i][j] += a[i][k] * b[k][j];
-      }
-    }
-  }
-  return result;
-}
-
-// Regle de compatibilite :
-// (m × n) × (n × p) = (m × p)
-//       ^^^   ^^^
-//    doivent etre egaux
-```
-
-> Analogie : la multiplication matricielle, c'est comme une chaine de montage. La première matrice transforme les donnees d'une façon, la deuxieme les transforme d'une autre façon. Le résultat est la composition des deux transformations.
-
----
-
-## 3. Fonctions d'activation
-
-### Pourquoi on a besoin de fonctions d'activation ?
-
-Sans fonctions d'activation, un réseau de neurones n'est qu'une suite de multiplications matricielles — et une suite de transformations lineaires reste lineaire. On ne pourrait apprendre que des relations lineaires (des lignes droites).
-
-```
-Sans activation :       Avec activation :
-     y                       y
-     |    /                  |        ___
-     |   /                   |       /
-     |  /                    |      /
-     | /                     |_____/
-     +────── x               +────────── x
-  (lineaire seulement)    (peut approximer n'importe quoi)
-```
-
-Les fonctions d'activation introduisent de la **non-linearite**, ce qui permet au réseau d'apprendre des relations complexes.
-
-### Sigmoid
-
-La sigmoid ecrase n'importe quelle valeur entre 0 et 1. Historiquement très utilisee, aujourd'hui surtout dans les portes (gates) des LSTM et les couches de sortie binaires.
-
-```typescript
-// --- Sigmoid ---
-// Transforme n'importe quel nombre en valeur entre 0 et 1
-function sigmoid(x: number): number {
-  return 1 / (1 + Math.exp(-x));
-}
-
-// Exemples
-console.log(sigmoid(-10)); // → 0.000045  (presque 0)
-console.log(sigmoid(0));   // → 0.5       (pile au milieu)
-console.log(sigmoid(10));  // → 0.999955  (presque 1)
-```
-
-```
-Sigmoid — forme en S :
-
-  1.0  ─────────────────────────────*****
-                                 ***
-  0.5  ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─*─ ─ ─ ─ ─
-                            ***
-  0.0  *****─────────────────────────────
-       -10  -5   0   5   10
-```
-
-### ReLU (Rectified Linear Unit)
-
-ReLU est **la fonction d'activation la plus utilisee** dans les réseaux modernes. Extremement simple : si c'est negatif, renvoie 0 ; sinon, renvoie la valeur.
-
-```typescript
-// --- ReLU ---
-function relu(x: number): number {
-  return Math.max(0, x);
-}
-
-// Appliquer ReLU a un vecteur entier
-function reluVector(v: Vector): Vector {
-  return v.map(relu);
-}
-
-// Exemples
-console.log(relu(-5));  // → 0
-console.log(relu(0));   // → 0
-console.log(relu(3));   // → 3
-
-console.log(reluVector([-2, 0.5, -0.1, 3, -1]));
-// → [0, 0.5, 0, 3, 0]
-```
-
-```
-ReLU — simple et efficace :
-
-  y
-  |         /
-  |        /
-  |       /
-  |      /
-  |     /
-  |____/
-  +────────── x
-     0
-```
-
-**Pourquoi ReLU fonctionne si bien ?**
-- Calcul ultra rapide (juste un `max`)
-- Pas de problème de gradient qui s'evanouit (vanishing gradient)
-- Cree de la sparsity (beaucoup de neurones a zero)
-
-### Tanh
-
-La tangente hyperbolique ecrase les valeurs entre -1 et 1. Centree autour de zero, ce qui aide l'optimisation.
-
-```typescript
-// --- Tanh ---
-function tanh(x: number): number {
-  return Math.tanh(x);
-}
-
-// Ou manuellement :
-function tanhManual(x: number): number {
-  const e2x = Math.exp(2 * x);
-  return (e2x - 1) / (e2x + 1);
-}
-
-// Exemples
-console.log(tanh(-5));  // → -0.9999
-console.log(tanh(0));   // → 0
-console.log(tanh(5));   // → 0.9999
-```
-
-```
-Tanh — sigmoid centree :
-
-  1.0  ─────────────────────────*****
-                              ***
-  0.0  ─ ─ ─ ─ ─ ─ ─ ─ ─ *─ ─ ─ ─ ─
-                        ***
- -1.0  *****─────────────────────────
-       -5    -2   0   2    5
-```
-
-### Softmax — La star des LLMs
-
-Softmax transforme un vecteur de scores bruts (logits) en **probabilites** qui somment a 1. C'est la dernière couche de tout modèle de langage : elle déterminé la probabilite de chaque token suivant.
-
-```typescript
-// --- Softmax ---
+```ts
 function softmax(logits: Vector): Vector {
-  // Astuce de stabilite numerique : soustraire le max
-  // pour eviter les overflow avec exp()
+  // Stabilité numérique : soustraire le max évite l'overflow de Math.exp
   const maxLogit = Math.max(...logits);
   const exps = logits.map((l) => Math.exp(l - maxLogit));
-  const sumExps = exps.reduce((sum, e) => sum + e, 0);
-  return exps.map((e) => e / sumExps);
+  const sum = exps.reduce((s, e) => s + e, 0);
+  return exps.map((e) => e / sum);
 }
 
-// Exemple : un LLM predit le prochain token
-const logits: Vector = [2.0, 1.0, 0.1];
-const probas = softmax(logits);
-// → [0.659, 0.242, 0.099]
-//   Le premier token a 65.9% de chances d'etre choisi
-
-// Verification : les probas somment a 1
-console.log(probas.reduce((s, p) => s + p, 0)); // → 1.0
+// softmax([2.0, 1.0, 0.1]) ≈ [0.659, 0.242, 0.099]  (somme = 1)
 ```
 
-```
-Softmax — du score brut a la probabilite :
-
-  Logits (scores bruts)        Probabilites (softmax)
-  ┌────────────────────┐       ┌────────────────────────┐
-  │ "le"   → 2.0       │       │ "le"   → 65.9%         │
-  │ "un"   → 1.0       │  →    │ "un"   → 24.2%         │
-  │ "chat" → 0.1       │       │ "chat" →  9.9%         │
-  └────────────────────┘       └────────────────────────┘
-                                         Total = 100%
-```
-
-> Analogie : softmax est comme un **vote pondere**. Chaque logit est la conviction d'un expert. Softmax normalise ces convictions pour obtenir des pourcentages, ou l'expert le plus convaincu obtient la plus grosse part, mais tout le monde garde une petite chance.
-
-### Tableau comparatif des fonctions d'activation
-
-| Fonction | Intervalle | Utilisation typique | Avantage | Inconvenient |
-|----------|-----------|-------------------|----------|-------------|
-| Sigmoid | [0, 1] | Sortie binaire, portes LSTM | Probabiliste | Vanishing gradient |
-| ReLU | [0, +inf) | Couches cachees CNN/MLP | Rapide, simple | Neurones "morts" |
-| Tanh | [-1, 1] | Couches cachees RNN | Centree a zero | Vanishing gradient |
-| Softmax | [0, 1] (somme=1) | Derniere couche classification | Distribution de proba | Cout calcul |
-
----
-
-## 4. Derivees et gradient
-
-### Intuition : la pente de la colline
-
-> Analogie : imaginez que vous etes au sommet d'une colline dans un brouillard epais. Vous ne voyez rien, mais vous sentez la pente sous vos pieds. La derivee, c'est cette pente. Le gradient, c'est la **direction de la pente la plus raide**. Pour descendre (= minimiser l'erreur), vous allez dans le sens oppose au gradient.
+Formule :
 
 ```
-La descente de gradient :
-
-        *  (depart : erreur elevee)
-       / \
-      /   \  ← gradient pointe vers le haut
-     /     \    donc on descend
-    /       \
-   /     *   \   ← apres quelques pas
-  /       \   \
- /         \   \
-/           *   \  ← minimum atteint !
-─────────────────────
+softmax(x)ᵢ = exp(xᵢ) / Σⱼ exp(xⱼ)
 ```
 
-### Derivee d'une fonction
+> **Piège de stabilité :** sans le `- maxLogit`, `Math.exp` d'un grand logit déborde en `Infinity` et le résultat devient `NaN`. Soustraire le max ne change pas le résultat mathématique (le facteur se simplifie au numérateur et au dénominateur) mais garde les exponentielles bornées.
 
-La derivee mesure comment une petite variation de l'entree affecte la sortie.
+**Température `T`** : on divise les logits par `T` avant softmax. `T` bas (→ 0) rend la distribution **piquée** (quasi déterministe, on prend presque toujours le max) ; `T` haut (> 1) l'**aplatit** (plus aléatoire, plus « créatif »). C'est le paramètre `temperature` du prompting (module 01).
 
-```typescript
-// --- Derivee numerique (approximation) ---
-function numericalDerivative(
-  f: (x: number) => number,
-  x: number,
-  h: number = 1e-7
-): number {
-  return (f(x + h) - f(x - h)) / (2 * h);
-}
-
-// Exemple : derivee de x² au point x = 3
-// La derivee de x² est 2x, donc en x=3 → 6
-const f = (x: number) => x * x;
-console.log(numericalDerivative(f, 3)); // → 6.0 (environ)
-```
-
-### Derivees des fonctions d'activation
-
-```typescript
-// --- Derivee de sigmoid ---
-function sigmoidDerivative(x: number): number {
-  const s = sigmoid(x);
-  return s * (1 - s);
-}
-
-// --- Derivee de ReLU ---
-function reluDerivative(x: number): number {
-  return x > 0 ? 1 : 0;
-}
-
-// --- Derivee de tanh ---
-function tanhDerivative(x: number): number {
-  const t = Math.tanh(x);
-  return 1 - t * t;
+```ts
+function softmaxWithTemperature(logits: Vector, T: number): Vector {
+  return softmax(logits.map((l) => l / T));
 }
 ```
 
+### 2.6 Matrice et multiplication matrice-vecteur
+
+Une matrice est un **tableau rectangulaire de nombres** (`number[][]`). En IA, les **poids** d'un réseau sont des matrices : « 7 milliards de paramètres » = 7 milliards de nombres rangés dans des matrices.
+
+L'opération fondamentale d'une **couche** de réseau : multiplier la matrice de poids par le vecteur d'entrée. Chaque ligne de la matrice est un neurone ; sa sortie est le produit scalaire de cette ligne avec l'entrée.
+
+```ts
+type Matrix = number[][];
+
+function matVecMul(m: Matrix, v: Vector): Vector {
+  if (m[0].length !== v.length) {
+    throw new Error(`Incompatibles: matrice ${m.length}x${m[0].length} × vecteur ${v.length}`);
+  }
+  return m.map((row) => dotProduct(row, v)); // 1 produit scalaire par neurone
+}
+
+// Couche 3 entrées → 2 sorties
+const W: Matrix = [
+  [0.5, -0.3, 0.8], // neurone 1
+  [0.1, 0.7, -0.2], // neurone 2
+];
+matVecMul(W, [1.0, 0.5, 0.3]);
+// neurone 1 : 0.5*1 + (-0.3)*0.5 + 0.8*0.3 = 0.59
+// neurone 2 : 0.1*1 +  0.7*0.5 + (-0.2)*0.3 = 0.39  → [0.59, 0.39]
 ```
-Derivees — les pentes de chaque fonction :
 
-  Sigmoid'           ReLU'             Tanh'
-  max = 0.25         1 ou 0            max = 1
+**Règle de compatibilité :** `(m×n) · (n×p) = (m×p)` — les dimensions internes doivent être égales. Retiens juste que la multiplication matricielle enchaîne des produits scalaires ; le module 08 la recode.
 
-      *                   ──────          *
-     / \             |   /               / \
-    /   \            |  /               /   \
-   /     \           | /               /     \
-──/       \──     ───+/            ──/       \──
-```
+### 2.7 Gradient et descente de gradient
 
-### Gradient : derivee en plusieurs dimensions
+La **dérivée** d'une fonction, c'est sa **pente** : de combien la sortie bouge quand on pousse l'entrée d'un cheveu. Le **gradient** est le vecteur de toutes les dérivées partielles (une par paramètre) ; il pointe dans la direction de plus forte **montée**.
 
-Quand on a plusieurs paramètres (des milliers en IA), le gradient est le **vecteur de toutes les derivees partielles**.
+> **Analogie :** tu es sur une colline dans le brouillard. Tu ne vois rien mais tu sens la pente. Le gradient, c'est la direction de la pente la plus raide. Pour **descendre** (minimiser l'erreur), tu marches dans le sens **opposé** au gradient.
 
-```typescript
-// --- Gradient numerique ---
-function numericalGradient(
-  f: (params: Vector) => number,
-  params: Vector,
-  h: number = 1e-7
-): Vector {
+C'est **l'algorithme d'apprentissage** : ajuster chaque poids d'un petit pas (`learningRate`) dans le sens opposé au gradient de la loss.
+
+```ts
+// Gradient numérique (approximation par différences finies)
+function numericalGradient(f: (p: Vector) => number, params: Vector, h = 1e-6): Vector {
   return params.map((_, i) => {
-    const paramsPlus = [...params];
-    const paramsMinus = [...params];
-    paramsPlus[i] += h;
-    paramsMinus[i] -= h;
-    return (f(paramsPlus) - f(paramsMinus)) / (2 * h);
+    const plus = [...params];  plus[i]  += h;
+    const minus = [...params]; minus[i] -= h;
+    return (f(plus) - f(minus)) / (2 * h);
   });
 }
 
-// Exemple : gradient de f(x, y) = x² + y² au point (3, 4)
-// ∂f/∂x = 2x = 6, ∂f/∂y = 2y = 8
-const f2d = (p: Vector) => p[0] ** 2 + p[1] ** 2;
-console.log(numericalGradient(f2d, [3, 4]));
-// → [6, 8]
-```
-
-### Descente de gradient
-
-C'est **l'algorithme d'apprentissage** fondamental en IA. On ajuste les poids dans la direction opposee au gradient, proportionnellement au learning rate.
-
-```typescript
-// --- Descente de gradient simple ---
-function gradientDescent(
-  lossFunction: (params: Vector) => number,
-  initialParams: Vector,
-  learningRate: number,
-  epochs: number
-): { params: Vector; lossHistory: number[] } {
-  let params = [...initialParams];
-  const lossHistory: number[] = [];
-
-  for (let epoch = 0; epoch < epochs; epoch++) {
-    const loss = lossFunction(params);
-    lossHistory.push(loss);
-
-    const gradient = numericalGradient(lossFunction, params);
-
-    // Mise a jour : params = params - learningRate * gradient
-    params = params.map((p, i) => p - learningRate * gradient[i]);
-
-    if (epoch % 100 === 0) {
-      console.log(`Epoch ${epoch}: loss = ${loss.toFixed(6)}`);
-    }
+// Descente : trouver le minimum de (x-2)² + (y-3)² → (2, 3)
+function gradientDescent(loss: (p: Vector) => number, start: Vector, lr: number, steps: number): Vector {
+  let params = [...start];
+  for (let i = 0; i < steps; i++) {
+    const g = numericalGradient(loss, params);
+    params = params.map((p, j) => p - lr * g[j]); // pas dans le sens opposé au gradient
   }
+  return params;
+}
+```
 
-  return { params, lossHistory };
+**Learning rate** : trop grand → on saute par-dessus le minimum et ça diverge ; trop petit → ça converge mais très lentement. Le bon réglage est un compromis. En vrai, les LLM calculent le gradient par **backpropagation** (analytique, pas numérique) — c'est le sujet du module 08.
+
+### 2.8 Log-vraisemblance et loss d'un LLM
+
+Un LLM prédit, à chaque position, une distribution de probabilités sur le vocabulaire (via softmax). La **vraisemblance** du bon token, c'est la probabilité que le modèle lui a attribuée. On veut la **maximiser**.
+
+En pratique on travaille avec le **log** de cette probabilité :
+- le log transforme les produits (proba de toute une phrase = produit des probas) en **sommes**, plus stables numériquement ;
+- `log` d'une proba (entre 0 et 1) est **négatif** ; on minimise donc la **log-vraisemblance négative** (NLL), équivalente à maximiser la vraisemblance.
+
+Pour un seul token, la NLL vaut `-log(p_correct)` : c'est exactement la **cross-entropy** utilisée comme loss d'entraînement des LLM.
+
+```ts
+// Negative log-likelihood pour le token correct
+function nll(probs: Vector, targetIndex: number): number {
+  const eps = 1e-15; // éviter log(0) = -Infinity
+  return -Math.log(Math.max(probs[targetIndex], eps));
 }
 
-// Exemple : trouver le minimum de f(x, y) = (x-2)² + (y-3)²
-// Le minimum est en (2, 3)
-const loss = (p: Vector) => (p[0] - 2) ** 2 + (p[1] - 3) ** 2;
+const good = softmax([5, 0, 0]); // très confiant sur le token 0
+nll(good, 0); // ≈ 0.007  → petite loss (bien)
 
-const result = gradientDescent(loss, [10, 10], 0.1, 500);
-console.log(result.params);
-// → [2.0000, 3.0000] (converge vers le minimum)
+const bad = softmax([0, 0, 5]);  // confiant… mais sur le mauvais
+nll(bad, 0);  // ≈ 5.0    → grosse loss (mauvaise prédiction confiante)
 ```
 
-```
-Descente de gradient — vue de dessus (courbes de niveau) :
-
-      y
-      │      ╭──╮
-   10 │  *  ╱    ╲    * = depart (10, 10)
-      │  ↓╱   ╭──╮╲
-    8 │  ╱   ╱    ╲ ╲
-      │╱   ╱  ╭──╮ ╲ ╲
-    6 │   ╱  ╱ ** ╲  ╲ ╲   ** = minimum (2, 3)
-      │  ╱  ╱      ╲  ╲ ╲
-    4 │ ╱  ╱        ╲  ╲ ╲
-      │╱  ╱          ╲  ╲ ╲
-    2 │  ╲            ╱  ╱ ╱
-      │   ╲──────────╱  ╱ ╱
-      └──────────────────────── x
-      0   2   4   6   8  10
-```
-
-### Le learning rate : un paramètre crucial
-
-```
-Learning rate trop grand :          Learning rate trop petit :
-(diverge, rate le minimum)          (converge, mais tres lentement)
-
-      *                                   *
-     / \                                  |
-    /   \    *                            |
-   /     \  / \                           *
-  /       \/   \    *                     |
- /         \    \  / \                    |
-            \    \/   *                   *
-             \   bounce bounce            |
-                                          * (apres 10000 epochs...)
-                                          |
-                                          * minimum
-
-Learning rate correct :
-(converge rapidement)
-
-      *
-       \
-        \
-         *
-          \
-           *
-            *
-             ** minimum
-```
+> **Intuition :** une prévision météo qui annonce « 90 % de pluie » et qu'il pleut est peu pénalisée ; « 10 % » et il pleut → pénalité énorme. La NLL **punit fort les prédictions confiantes et fausses**. Entraîner un LLM = ajuster les poids par descente de gradient pour baisser la NLL moyenne sur le corpus.
 
 ---
 
-## 5. Cross-Entropy Loss
+## 3. Worked examples
 
-### Pourquoi c'est LA loss function des LLMs
+### Exemple 1 — Corriger le matching TribuZen avec la similarité cosinus
 
-La cross-entropy mesure la **distance entre deux distributions de probabilites** : celle predite par le modèle et la distribution réelle (le token attendu).
+On remplace le `score` bidon du §1 par la similarité cosinus, puis on présente les résultats en pourcentages via softmax.
 
-### Intuition
+```ts
+// matching.ts — APRÈS
+type Vector = number[];
 
-> Analogie : imaginez un meteo qui donne des probabilites de pluie. S'il dit "90% de pluie" et qu'il pleut effectivement, sa perte (loss) est faible. S'il dit "10% de pluie" et qu'il pleut, sa perte est enorme. La cross-entropy capture exactement cette idee : **penaliser fortement les predictions confiantes qui ont tort**.
-
-### Implementation
-
-```typescript
-// --- Cross-Entropy Loss ---
-function crossEntropyLoss(predicted: Vector, targetIndex: number): number {
-  // predicted : distribution de probabilites (sortie de softmax)
-  // targetIndex : index du token correct
-
-  // Eviter log(0) avec un epsilon
-  const epsilon = 1e-15;
-  const clipped = Math.max(predicted[targetIndex], epsilon);
-  return -Math.log(clipped);
+function dotProduct(a: Vector, b: Vector): number {
+  return a.reduce((s, v, i) => s + v * b[i], 0);
+}
+function norm(v: Vector): number {
+  return Math.sqrt(v.reduce((s, x) => s + x * x, 0));
+}
+function cosineSimilarity(a: Vector, b: Vector): number {
+  const nA = norm(a), nB = norm(b);
+  return nA && nB ? dotProduct(a, b) / (nA * nB) : 0;
+}
+function softmax(logits: Vector): Vector {
+  const max = Math.max(...logits);
+  const exps = logits.map((l) => Math.exp(l - max));
+  const sum = exps.reduce((s, e) => s + e, 0);
+  return exps.map((e) => e / sum);
 }
 
-// Exemple 1 : le modele est confiant ET correct
-const good: Vector = [0.9, 0.05, 0.05]; // token 0 predit a 90%
-console.log(crossEntropyLoss(good, 0));
-// → 0.105 (faible loss — bien !)
-
-// Exemple 2 : le modele est confiant MAIS a tort
-const bad: Vector = [0.05, 0.05, 0.9];  // token 2 predit a 90%
-console.log(crossEntropyLoss(bad, 0));    // mais le correct est token 0
-// → 2.996 (grosse loss — mauvaise prediction !)
-
-// Exemple 3 : le modele hesite
-const unsure: Vector = [0.33, 0.33, 0.34];
-console.log(crossEntropyLoss(unsure, 0));
-// → 1.109 (loss moyenne)
-```
-
-### Cross-entropy sur un batch
-
-```typescript
-// --- Cross-Entropy moyennee sur un batch ---
-function batchCrossEntropy(
-  predictions: Vector[],
-  targets: number[]
-): number {
-  const losses = predictions.map((pred, i) =>
-    crossEntropyLoss(pred, targets[i])
-  );
-  return losses.reduce((sum, l) => sum + l, 0) / losses.length;
-}
-
-// Exemple : un mini-batch de 4 predictions
-const preds: Vector[] = [
-  [0.7, 0.2, 0.1],  // → token 0 (correct: 0) ✓
-  [0.1, 0.8, 0.1],  // → token 1 (correct: 1) ✓
-  [0.3, 0.3, 0.4],  // → token 2 (correct: 0) ✗
-  [0.6, 0.3, 0.1],  // → token 0 (correct: 0) ✓
+const familleMartin: Vector = [0.9, 0.1, 0.8, 0.2];
+const activites = [
+  { nom: 'Sentier des cascades', vec: [0.85, 0.15, 0.9, 0.3] },
+  { nom: 'Musée des sciences',   vec: [0.2, 0.9, 0.1, 0.4] },
+  { nom: 'Accrobranche',         vec: [0.8, 0.2, 0.95, 0.6] },
 ];
-const targets = [0, 1, 0, 0];
 
-console.log(batchCrossEntropy(preds, targets));
-// → 0.567 (loss moyenne du batch)
+const scores = activites.map((a) => cosineSimilarity(familleMartin, a.vec));
+// ≈ [0.987, 0.352, 0.900]  → cascades et accrobranche en tête, musée loin
+
+const probs = softmax(scores.map((s) => s * 8)); // ×8 = "température" basse, tri net
+const classees = activites
+  .map((a, i) => ({ nom: a.nom, pct: Math.round(probs[i] * 100) }))
+  .sort((x, y) => y.pct - x.pct);
+// → cascades ~57 %, accrobranche ~40 %, musée ~3 %
 ```
 
-### Pourquoi cross-entropy et pas MSE ?
+**Pas à pas :**
+1. `cosineSimilarity` compare la **direction** des goûts, pas la somme brute → le musée (profil « ville/intérieur ») tombe à ~0.35 alors que cascades/accrobranche restent ~0.9.
+2. On multiplie par 8 avant softmax (température basse) pour accentuer l'écart, puis softmax donne des pourcentages qui somment à 100 %.
+3. Le tri final classe enfin les Martin correctement.
 
-| Critere | MSE (Mean Squared Error) | Cross-Entropy |
-|---------|-------------------------|---------------|
-| Utilisation | Regression (predire un nombre) | Classification (predire une classe) |
-| Gradient | Peut etre très petit loin de la solution | Gradient fort quand la prediction est mauvaise |
-| Avec softmax | Combinaison instable | Combinaison naturelle et stable |
-| Pour les LLMs | Inadaptee | Standard universel |
+### Exemple 2 — Vérifier softmax à la main
 
-La cross-entropy combinee avec softmax à une derivee particulierement elegante :
+Objectif : prouver que ton `softmax([2, 1, 0.1])` est correct sans faire tourner le code.
 
 ```
-∂Loss/∂logit_i = predicted_i - target_i
-
-C'est simplement la difference entre la prediction et la cible !
+1. Soustraire le max (2) :   [0, -1, -1.9]
+2. exp de chaque :           [e^0, e^-1, e^-1.9] = [1, 0.3679, 0.1496]
+3. Somme :                   1 + 0.3679 + 0.1496 = 1.5175
+4. Diviser chaque par la somme :
+   1/1.5175      ≈ 0.659
+   0.3679/1.5175 ≈ 0.242
+   0.1496/1.5175 ≈ 0.099
+5. Contrôle : 0.659 + 0.242 + 0.099 = 1.000  ✓
 ```
 
-```typescript
-// --- Gradient de softmax + cross-entropy ---
-// Extremement simple a calculer
-function softmaxCrossEntropyGradient(
-  predicted: Vector,
-  targetIndex: number
-): Vector {
-  return predicted.map((p, i) => (i === targetIndex ? p - 1 : p));
-}
+Le token 0 récolte 65,9 % : le plus grand logit gagne la plus grosse part, mais les autres gardent une chance non nulle.
 
-// Exemple
-const pred = softmax([2.0, 1.0, 0.1]); // [0.659, 0.242, 0.099]
-const grad = softmaxCrossEntropyGradient(pred, 0);
-// → [-0.341, 0.242, 0.099]
-// Le gradient dit : "augmente le score du token 0, diminue les autres"
+---
+
+## 4. Pièges & misconceptions
+
+### PIÈGE #1 — Additionner les composantes pour mesurer une ressemblance
+
+Sommer `aᵢ + bᵢ` (le bug du §1) ne mesure rien : deux vecteurs opposés peuvent donner une grande somme. La ressemblance de **direction** se mesure par produit scalaire, et sa version normalisée (indépendante de la taille) est la similarité cosinus.
+
+### PIÈGE #2 — Confondre distance euclidienne et similarité cosinus
+
+La distance euclidienne grandit si un vecteur est « plus grand », même à goûts identiques. Le cosinus ignore la magnitude et ne regarde que l'angle. Pour des embeddings (seule la direction porte le sens) → **cosinus**. Pour des positions physiques → distance.
+
+### PIÈGE #3 — Softmax sans stabilité numérique
+
+```ts
+// ❌ Math.exp(1000) = Infinity → tout le vecteur devient NaN
+const exps = logits.map((l) => Math.exp(l));
+
+// ✅ soustraire le max borne les exponentielles, résultat identique
+const max = Math.max(...logits);
+const exps = logits.map((l) => Math.exp(l - max));
+```
+
+### PIÈGE #4 — Croire que « le modèle apprend » est magique
+
+Il n'y a pas de magie : c'est de la **descente de gradient**. On calcule la pente de la loss par rapport à chaque poids, et on pousse chaque poids dans le sens qui fait baisser la loss. Répété des milliards de fois.
+
+### PIÈGE #5 — `log(0)` dans la NLL
+
+Si le modèle attribue une probabilité de 0 au bon token, `-Math.log(0) = Infinity` casse l'entraînement. On **clippe** avec un epsilon : `Math.max(p, 1e-15)`. Même précaution que le `Math.max` de softmax, motif différent.
+
+### PIÈGE #6 — Marcher dans le sens du gradient au lieu du sens opposé
+
+Le gradient pointe vers la **montée**. Pour minimiser, il faut `params - lr * gradient` (moins). Un `+` fait **grimper** la loss et diverger — bug classique quand on recode une descente.
+
+---
+
+## 5. Ancrage TribuZen
+
+Ces maths sont la couche « moteur de matching » du back-office TribuZen, avant même d'introduire un vrai modèle.
+
+**Service de matching** (Exemple 1) — chaque profil famille et chaque activité est un vecteur ; on classe les sorties par **similarité cosinus** entre le vecteur famille et le vecteur activité, puis on présente les scores en pourcentages via **softmax** (température réglable pour un tri plus ou moins tranché). C'est la même métrique qui reviendra dans le RAG (modules 13-15) pour retrouver les activités pertinentes à partir d'une question, et dans l'attention du transformer (module 09).
+
+**Pourquoi le comprendre maintenant** : au module 11, les vecteurs viendront d'un vrai modèle d'embedding et seront stockés dans pgvector (qui calcule le cosinus pour toi). Savoir ce que fait `<=>` (l'opérateur de distance cosinus de pgvector) évite de traiter la recherche vectorielle comme une boîte noire.
+
+Fichiers cibles dans `smaurier/tribuzen` :
+```
+tribuzen/
+  src/
+    server/
+      matching/
+        vector-math.ts       ← dotProduct, norm, cosineSimilarity, softmax
+        match.service.ts      ← classe les activités pour une famille (Exemple 1)
 ```
 
 ---
 
-## Récapitulatif
+## 6. Points clés
+
+1. Un vecteur (`number[]`) est la donnée de base de l'IA ; additionner deux vecteurs ne mesure aucune ressemblance.
+2. Le produit scalaire (`Σ aᵢ·bᵢ`) mesure l'alignement de deux vecteurs — grand si même direction, ~0 si perpendiculaires.
+3. La norme L2 (`√Σ xᵢ²`) est la longueur d'un vecteur ; `a·b = ‖a‖·‖b‖·cos(θ)`.
+4. La similarité cosinus = produit scalaire normalisé ∈ [-1, 1] ; métrique standard des embeddings, insensible à la magnitude.
+5. Une matrice range les poids ; une couche de réseau = multiplication matrice-vecteur = un produit scalaire par neurone.
+6. Softmax transforme des logits en probabilités (somme = 1) ; toujours soustraire le max pour la stabilité ; la température aplatit ou pique la distribution.
+7. Le gradient est le vecteur des dérivées partielles ; la descente de gradient ajuste les poids dans le sens **opposé** au gradient (learning rate = taille du pas).
+8. La loss d'un LLM est la log-vraisemblance négative (`-log p_correct`, = cross-entropy) ; elle punit fort les prédictions confiantes et fausses.
+
+## 7. Seeds Anki
 
 ```
-Pipeline complet d'un forward pass :
-
-  Entree      Poids         Activation     Softmax       Loss
-  [x₁,x₂] → [W×x + b] → [ReLU/etc] → [probas] → cross-entropy
-              matrices      non-lin.     Σ=1         nombre unique
-
-  Backward pass (apprentissage) :
-  Loss → gradient → ajuster les poids → recommencer
+Pourquoi additionner deux vecteurs ne mesure-t-il pas leur ressemblance ?|L'addition composante par composante ne dit rien de l'alignement : deux vecteurs opposés peuvent donner une grande somme. La ressemblance de direction se mesure par le produit scalaire, normalisé en similarité cosinus.
+Comment calcule-t-on un produit scalaire et que mesure-t-il ?|On multiplie les composantes deux à deux et on somme (Σ aᵢ·bᵢ). Le résultat est un seul nombre : grand si les vecteurs pointent dans la même direction, ~0 s'ils sont perpendiculaires, négatif s'ils s'opposent.
+Quelle est la formule de la similarité cosinus et pourquoi la préférer à la distance euclidienne pour des embeddings ?|cos(a,b) = (a·b) / (‖a‖·‖b‖), dans [-1, 1]. Elle mesure l'angle (la direction), pas la magnitude ; pour des embeddings seule la direction porte le sens, alors que la distance euclidienne grandit si un vecteur est simplement plus grand.
+Que fait softmax et pourquoi soustraire le max avant les exponentielles ?|Softmax transforme des logits en probabilités qui somment à 1 : exp(xᵢ)/Σexp(xⱼ). On soustrait le max pour éviter que Math.exp déborde en Infinity (résultat NaN) ; le résultat mathématique est identique.
+Quel est l'effet de la température dans softmax ?|On divise les logits par T avant softmax. T bas (→0) pique la distribution (quasi déterministe, on prend le max) ; T haut (>1) l'aplatit (plus aléatoire/créatif). C'est le paramètre temperature du prompting.
+À quoi sert la multiplication matrice-vecteur dans un réseau de neurones ?|Une couche multiplie sa matrice de poids par le vecteur d'entrée : chaque ligne est un neurone, sa sortie est le produit scalaire de cette ligne avec l'entrée. Règle de dimensions : (m×n)·(n×p) = (m×p).
+Qu'est-ce que le gradient et dans quel sens la descente de gradient déplace-t-elle les poids ?|Le gradient est le vecteur des dérivées partielles ; il pointe vers la montée la plus raide. Pour minimiser la loss on va dans le sens OPPOSÉ : params = params - learningRate * gradient.
+Pourquoi la loss d'un LLM est-elle la log-vraisemblance négative ?|Le modèle prédit une proba pour le bon token ; on veut la maximiser. Le log transforme les produits en sommes stables et est négatif pour une proba <1, donc on minimise -log(p_correct) (= cross-entropy), qui punit fort les prédictions confiantes et fausses.
 ```
-
-### Ce qu'il faut retenir
-
-| Concept | En une phrase |
-|---------|--------------|
-| Vecteur | Une liste de nombres = une donnee en IA |
-| Produit scalaire | Mesure la similarite entre deux vecteurs |
-| Matrice | Les poids du réseau, transforment les vecteurs |
-| Sigmoid | Ecrase entre 0 et 1 |
-| ReLU | Max(0, x) — la plus utilisee |
-| Softmax | Transforme des scores en probabilites |
-| Derivee | La pente — comment la sortie change quand l'entree change |
-| Gradient | Vecteur de toutes les derivees partielles |
-| Descente de gradient | Ajuster les poids dans la direction opposee au gradient |
-| Cross-entropy | Penalise les predictions confiantes et fausses |
-
-### Exercices pratiques
-
-1. **Implementer une normalisation de vecteur** : diviser chaque élément par la norme
-2. **Comparer sigmoid et ReLU** : tracer les valeurs pour x de -5 a 5
-3. **Mini descente de gradient** : trouver le minimum de `f(x) = (x - 7)²` en partant de x = 0
-4. **Softmax temperature** : modifier softmax pour accepter un paramètre T (temperature) qui controle la "confiance" de la distribution
-5. **Cross-entropy en pratique** : calculer la loss pour différentes predictions et observer comment elle penalise les erreurs
 
 ---
 
-*Prochain module : [08 — Réseaux de Neurones from Scratch](./08-neural-network-scratch.md)*
+## Pont vers le lab
 
----
-
-<!-- parcours-recommande -->
-
-::: tip Parcours recommandé
-1. **Screencast** : [screencast 07 maths ia](../screencasts/screencast-07-maths-ia.md)
-2. **Lab** : [lab-07-maths-essentielles](../labs/lab-07-maths-essentielles/README)
-3. **Quiz** : [quiz 07 maths ia](../quizzes/quiz-07-maths-ia.html)
-:::
+> Lab associé : `labs/lab-07-maths-essentielles/README.md`. Coder `dotProduct`, `cosineSimilarity` et `softmax` en TypeScript pur, les vérifier **à la main** sur des cas donnés, puis classer trois activités pour une famille TribuZen. Grille + coach + variante J+30, zéro harnais auto-correcteur.

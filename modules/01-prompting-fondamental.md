@@ -1,942 +1,382 @@
-# Module 01 — Prompting Fondamental
+---
+titre: Prompting fondamental
+cours: 18-ia
+notions: [anatomie d'un prompt, rôle system, contexte, instruction, exemples, "zero-shot vs few-shot", "clarté (golden rule Anthropic)", spécificité, "itération empirique", délimiteurs, pièges de prompt]
+outcomes:
+  - sait décomposer un prompt en rôle, contexte, instruction, exemples et format de sortie
+  - sait choisir entre zero-shot et few-shot selon la tâche
+  - sait transformer un prompt vague en prompt clair, spécifique et contextualisé
+  - sait itérer un prompt en observant les écarts entre sortie attendue et obtenue
+  - connaît 6 pièges de prompting courants et sait les corriger
+prerequis: [00-prerequis-et-paysage-ia]
+next: 02-prompting-avance
+libs: []
+tribuzen: assistant TribuZen — prompt qui suggère une sortie famille à partir du contexte (âges, budget, météo, ville)
+last-reviewed: 2026-07
+---
 
-## Objectifs du module
+# Prompting fondamental
 
-A l'issue de ce module, vous serez capable de :
+> **Outcomes — tu sauras FAIRE :** décomposer un prompt en rôle/contexte/instruction/exemples/format, choisir zero-shot ou few-shot, transformer un prompt vague en prompt clair, itérer un prompt en mesurant l'écart attendu/obtenu.
+> **Difficulté :** :star::star:
+>
+> **Portée :** ce module couvre les **fondations** du prompting — anatomie, zero/few-shot, clarté, itération, pièges. Le chain-of-thought, la sortie structurée (JSON/prefill), la température et le prompt caching sont vus au **module 02 (prompting avancé)**. L'appel API complet (SDK, streaming, coûts) est le **module 04**.
 
-- Comprendre la différence entre zero-shot et few-shot prompting
-- Structurer vos prompts avec les roles system, user et assistant
-- Utiliser le chain-of-thought pour ameliorer le raisonnement
-- Demander des sorties structurees (JSON, markdown, listes)
-- Appliquer les bonnes pratiques de prompting
-- Éviter les anti-patterns courants
+## 1. Cas concret d'abord
+
+Tu construis l'assistant TribuZen : l'utilisateur clique « Propose-moi une sortie ce week-end » et l'app interroge un LLM. Un collègue a écrit ce premier prompt :
+
+```text
+Propose une sortie.
+```
+
+Le modèle répond quelque chose de générique : « Vous pourriez aller au cinéma, au restaurant ou faire une promenade. » Inutilisable : il ne connaît ni la famille, ni le budget, ni la météo, ni la ville.
+
+Voici le **même besoin**, exprimé comme un vrai prompt structuré :
+
+```text
+Tu es un conseiller en sorties familiales. Tu connais les activités adaptées aux
+enfants selon leur âge et la météo.
+
+Contexte de la famille :
+- 2 adultes, 2 enfants (4 ans et 7 ans)
+- Ville : Lyon
+- Budget : 40 € maximum
+- Météo prévue samedi : pluvieux, 12 °C
+
+Propose UNE sortie pour samedi après-midi. Réponds en 3 lignes maximum :
+1. Le nom de l'activité
+2. Pourquoi elle convient à cette famille (âges + météo + budget)
+3. Une astuce pratique (horaire, réservation, matériel)
+
+Si aucune sortie ne rentre dans le budget, dis-le clairement au lieu d'inventer.
+```
+
+Le résultat devient exploitable et adapté. La différence n'est pas le modèle : c'est le prompt. Ce module te donne la grille pour passer systématiquement du premier au second.
+
+**Ce qui a changé, ligne par ligne :** un *rôle* (« conseiller en sorties familiales »), du *contexte* (âges, ville, budget, météo), une *instruction* précise (une sortie, 3 lignes numérotées), un *format* de sortie, et un *garde-fou* contre l'invention. Ce sont les cinq briques que la théorie ci-dessous détaille.
 
 ---
 
-## 1. Les bases du prompting
+## 2. Théorie complète, concise
 
-### 1.1 Qu'est-ce qu'un prompt ?
+### 2.1 Qu'est-ce qu'un prompt ?
 
-Un prompt est l'ensemble des instructions et du contexte que vous envoyez à un LLM pour obtenir une réponse. C'est votre interface avec le modèle.
+Un prompt est l'ensemble du texte que tu envoies au modèle pour obtenir une réponse. C'est ton unique interface avec le LLM : il ne « connaît » ni ton projet, ni ton utilisateur, ni tes conventions. Tout ce qu'il sait de ta tâche, tu dois le lui écrire.
 
-> **Analogie** : Pensez au prompt comme à un brief donne à un développeur freelance très competent mais qui ne connait rien de votre projet. Plus votre brief est clair, précis et contextuellement riche, meilleur sera le résultat.
+> **Analogie officielle Anthropic :** traite Claude comme *un employé brillant mais nouveau*, qui ne connaît rien de tes normes ni de ton workflow. Plus tu expliques précisément ce que tu veux, meilleur est le résultat. (source : docs.anthropic.com, « Be clear and direct »)
 
-### 1.2 La structure d'un appel API
+### 2.2 L'anatomie d'un prompt : cinq briques
 
-```typescript
-import Anthropic from '@anthropic-ai/sdk'
+Un prompt efficace se décompose presque toujours en cinq éléments. Ils ne sont pas tous obligatoires, mais les nommer t'aide à diagnostiquer ce qui manque.
 
-const client = new Anthropic()
+| Brique | Rôle | Exemple (TribuZen) |
+|--------|------|--------------------|
+| **Rôle** | Qui parle, quelle expertise, quel ton | « Tu es un conseiller en sorties familiales » |
+| **Contexte** | Les faits dont dépend la réponse | âges des enfants, budget, météo, ville |
+| **Instruction** | La tâche exacte à accomplir | « Propose UNE sortie pour samedi après-midi » |
+| **Exemples** | Des cas résolus qui montrent le comportement attendu | *(optionnel — voir few-shot §2.4)* |
+| **Format** | La forme de la sortie | « Réponds en 3 lignes numérotées » |
 
-const response = await client.messages.create({
-  model: 'claude-sonnet-4-6',
-  max_tokens: 1024,
-  system: 'Tu es un expert TypeScript senior.', // System prompt
-  messages: [
-    { role: 'user', content: 'Explique les generics.' },       // User message
-    { role: 'assistant', content: 'Les generics en TypeScript...' }, // Assistant (prefill optionnel)
-    { role: 'user', content: 'Donne un exemple concret.' },    // Suite de conversation
-  ],
-})
+### 2.3 Le rôle : le message `system`
+
+Dans l'API des LLM conversationnels, on sépare le **rôle/comportement global** (message `system`) des **demandes ponctuelles** (messages `user`). Le `system` définit *qui* est le modèle et *quelles règles* il suit pendant toute la conversation.
+
+```text
+system : Tu es un conseiller en sorties familiales pour l'app TribuZen.
+         - Tu réponds en français, ton chaleureux mais concis.
+         - Tu ne proposes que des activités adaptées à l'âge indiqué.
+         - Si tu manques d'information, tu poses UNE question au lieu de deviner.
+
+user   : Propose une sortie samedi. Famille : 2 enfants (4 et 7 ans), Lyon, budget 40 €.
 ```
 
-### 1.3 Les trois roles
+Le `system` est ta **fondation** : il vaut la peine d'y investir du temps, car il s'applique à chaque échange sans être répété dans chaque message `user`.
 
-| Role | Description | Quand l'utiliser |
-|------|------------|-----------------|
-| **system** | Instructions globales, personnalite, contraintes | Toujours — définit le comportement général |
-| **user** | Messages de l'utilisateur, questions, demandes | Chaque requête |
-| **assistant** | Reponses precedentes du modèle (où prefill) | Conversations multi-tours, prefill pour forcer un format |
+### 2.4 Zero-shot vs few-shot
 
-```typescript
-// Le system prompt definit le "qui" et les regles
-const systemPrompt = `Tu es un assistant technique specialise en TypeScript et Node.js.
+**Zero-shot** : tu donnes l'instruction sans aucun exemple. Le modèle s'appuie uniquement sur son entraînement. Idéal pour les tâches simples et non ambiguës.
 
-Regles :
-- Reponds toujours en francais
-- Inclus des exemples de code TypeScript
-- Sois concis : pas plus de 200 mots sauf si on te le demande
-- Si tu ne sais pas, dis-le clairement`
-
-// Le user message definit le "quoi"
-const userMessage = 'Comment gerer les erreurs async en TypeScript ?'
+```text
+Classe le sentiment de cet avis comme "positif", "négatif" ou "neutre" :
+"L'accueil au parc était horrible, on a perdu notre après-midi."
 ```
+
+**Few-shot (ou multishot)** : tu fournis quelques exemples résolus *avant* la vraie question. Le modèle imite le format et les nuances que tu montres. Utile quand la sortie doit suivre un format précis ou capter des cas subtils.
+
+```text
+Classe le sentiment. Exemples :
+
+<exemple>
+Avis : "Super parc, les enfants ont adoré !"
+Sentiment : positif
+</exemple>
+
+<exemple>
+Avis : "Bof, sans plus, il pleuvait."
+Sentiment : neutre
+</exemple>
+
+<exemple>
+Avis : "Pas mal du tout, agréablement surpris par les tarifs."
+Sentiment : positif
+</exemple>
+
+Avis : "L'accueil était horrible, on a perdu notre après-midi."
+Sentiment :
+```
+
+La doc Anthropic recommande d'**envelopper chaque exemple dans une balise `<exemple>`** (plusieurs dans `<exemples>`) pour que le modèle les distingue des instructions, et d'inclure **3 à 5 exemples** pour un résultat optimal. Trois critères font un bon jeu d'exemples :
+
+- **Pertinents** : ils reflètent ton cas d'usage réel.
+- **Diversifiés** : ils couvrent les cas limites, pour que le modèle ne capte pas un motif involontaire (ex. « tout est positif »).
+- **Structurés** : balisés, pour être séparés des consignes.
+
+**Règle empirique :** commence en zero-shot. Si le résultat n'est pas satisfaisant, ajoute 2-3 exemples diversifiés. Si ça ne suffit toujours pas, améliore le `system`.
+
+### 2.5 La clarté : la règle d'or
+
+> **Golden rule (Anthropic) :** montre ton prompt à un collègue qui a peu de contexte sur la tâche, et demande-lui de l'exécuter. S'il est perdu, le modèle le sera aussi.
+
+Trois leviers concrets de clarté :
+
+1. **Être spécifique sur la sortie et les contraintes.** « Fais un résumé » → « Résume en 3 puces de 15 mots maximum, sans introduction ».
+2. **Donner la *motivation* derrière une consigne.** Le modèle généralise mieux quand il comprend *pourquoi*. Exemple de la doc : au lieu de « N'utilise JAMAIS de points de suspension », écrire « Ta réponse sera lue par une synthèse vocale qui ne sait pas prononcer les points de suspension, donc n'en utilise jamais. »
+3. **Donner les étapes en liste numérotée** quand l'ordre ou la complétude compte.
+
+### 2.6 Les délimiteurs
+
+Quand un prompt mélange instructions, données et exemples, des **délimiteurs** évitent que le modèle confonde tout. La doc Anthropic recommande les balises façon XML (`<contexte>`, `<instructions>`, `<donnees>`), avec des noms cohérents.
+
+```text
+Tu es un traducteur technique.
+
+<texte_source>
+Family outings should match the kids' age and the weather.
+</texte_source>
+
+<consignes>
+- Traduis en français.
+- Garde un ton naturel, pas mot à mot.
+</consignes>
+```
+
+### 2.7 L'itération : le prompting est empirique
+
+Un prompt ne se « pense » pas parfait du premier coup : il se **mesure et s'ajuste**. La boucle :
+
+1. Écris une première version (zero-shot, la plus simple).
+2. Exécute sur 3-5 entrées réelles et variées.
+3. Compare la sortie *obtenue* à la sortie *attendue* : qu'est-ce qui cloche (format ? ton ? oubli ? invention ?).
+4. Ajoute **une seule** modification qui cible l'écart observé (une contrainte, un exemple, une règle `system`).
+5. Recommence jusqu'à ce que ce soit fiable sur toutes les entrées de test.
+
+Changer plusieurs choses à la fois t'empêche de savoir *laquelle* a aidé. Une modification = une hypothèse testée.
 
 ---
 
-## 2. Zero-shot vs Few-shot Prompting
+## 3. Worked examples
 
-### 2.1 Zero-shot : aucun exemple
+### Exemple 1 — Transformer un prompt vague en prompt structuré (TribuZen)
 
-En zero-shot, vous donnez simplement l'instruction sans aucun exemple. Le modèle s'appuie uniquement sur son entrainement.
+**Point de départ (vague) :**
 
-```typescript
-// Zero-shot : classement de sentiment
-const zeroShot = await client.messages.create({
-  model: 'claude-sonnet-4-6',
-  max_tokens: 50,
-  messages: [{
-    role: 'user',
-    content: 'Classifie le sentiment de ce texte comme "positif", "negatif" ou "neutre" :\n\n"Ce produit est absolument horrible, je regrette mon achat."',
-  }],
-})
-// → "negatif"
+```text
+Propose une activité pour ma famille.
 ```
 
-Le zero-shot fonctionne bien pour les taches simples et non-ambigues.
+**Diagnostic avec la grille §2.2 :** pas de rôle, pas de contexte (âges ? budget ? ville ?), instruction floue (combien ? quand ?), pas de format, aucun garde-fou.
 
-### 2.2 Few-shot : apprendre par l'exemple
+**Itération 1 — ajouter contexte + instruction précise :**
 
-En few-shot, vous fournissez quelques exemples (généralement 2 a 5) du comportement attendu avant de poser votre vraie question.
-
-```typescript
-// Few-shot : extraction de donnees structurees
-const fewShot = await client.messages.create({
-  model: 'claude-sonnet-4-6',
-  max_tokens: 200,
-  messages: [
-    {
-      role: 'user',
-      content: 'Extrais le nom, le role et la techno principale.\n\nTexte: "Marie est dev frontend chez Acme, elle fait du React."',
-    },
-    {
-      role: 'assistant',
-      content: '{"nom": "Marie", "role": "dev frontend", "techno": "React"}',
-    },
-    {
-      role: 'user',
-      content: 'Extrais le nom, le role et la techno principale.\n\nTexte: "Pierre travaille comme lead backend et utilise principalement Go."',
-    },
-    {
-      role: 'assistant',
-      content: '{"nom": "Pierre", "role": "lead backend", "techno": "Go"}',
-    },
-    {
-      role: 'user',
-      content: 'Extrais le nom, le role et la techno principale.\n\nTexte: "Sophie est architecte cloud, specialisee en Terraform et AWS."',
-    },
-  ],
-})
-// → {"nom": "Sophie", "role": "architecte cloud", "techno": "Terraform"}
+```text
+Ma famille : 2 enfants de 4 et 7 ans, à Lyon, budget 40 €.
+Propose UNE activité pour samedi après-midi.
 ```
 
-### 2.3 Quand utiliser quoi ?
+Mieux, mais le format varie d'un appel à l'autre (parfois un paragraphe, parfois une liste).
 
-| Méthode | Cas d'usage | Avantages | Inconvenients |
-|---------|------------|-----------|---------------|
-| **Zero-shot** | Taches simples, classification evidente, résumé | Moins de tokens, plus rapide | Peut etre ambigu |
-| **Few-shot** | Format de sortie spécifique, tache peu commune, nuances a capturer | Plus précis, format garanti | Plus de tokens (= plus cher) |
+**Itération 2 — ajouter rôle + format + garde-fou :**
 
-> **Regle empirique** : commencez toujours en zero-shot. Si le résultat n'est pas satisfaisant, ajoutez 2-3 exemples. Si ça ne suffit toujours pas, ameliorez votre system prompt.
+```text
+Tu es un conseiller en sorties familiales.
 
-### 2.4 Bonnes pratiques pour le few-shot
+Contexte :
+- 2 enfants (4 et 7 ans), Lyon
+- Budget : 40 € maximum
+- Météo samedi : pluvieux, 12 °C
 
-```typescript
-// BON : exemples diversifies qui couvrent les cas limites
-const goodFewShot = [
-  // Exemple positif simple
-  { input: 'Super produit, je recommande !', output: 'positif' },
-  // Exemple negatif simple
-  { input: 'Nul, ne marche pas.', output: 'negatif' },
-  // Exemple ambigu (le plus important !)
-  { input: 'Ca fait le job, sans plus.', output: 'neutre' },
-  // Exemple avec negation (piege courant)
-  { input: 'Pas mal du tout, je suis agreablement surpris.', output: 'positif' },
-]
+Propose UNE sortie pour samedi après-midi, en 3 lignes numérotées :
+1. Nom de l'activité
+2. Pourquoi elle convient (âges + météo + budget)
+3. Une astuce pratique
 
-// MAUVAIS : tous les exemples sont similaires
-const badFewShot = [
-  { input: 'Genial !', output: 'positif' },
-  { input: 'Super !', output: 'positif' },
-  { input: 'Magnifique !', output: 'positif' },
-  // Le modele va penser que tout est positif...
-]
+Si rien ne rentre dans le budget, dis-le au lieu d'inventer.
 ```
+
+Chaque itération corrige **un** écart observé : d'abord le manque de contexte, puis l'instabilité du format. C'est la boucle §2.7 appliquée.
+
+### Exemple 2 — Zero-shot puis few-shot pour un format stable
+
+Tâche : extraire, d'un message libre d'un parent, l'activité souhaitée et l'âge concerné.
+
+**Zero-shot :**
+
+```text
+Extrais l'activité souhaitée et l'âge de l'enfant de ce message :
+"On aimerait trouver un atelier poterie pour notre fille de 6 ans."
+```
+
+Le modèle répond correctement, mais dans une forme imprévisible (« L'activité est la poterie, l'enfant a 6 ans »). Difficile à parser dans le code.
+
+**Few-shot — on impose le format par l'exemple :**
+
+```text
+Extrais l'activité et l'âge. Réponds au format "activité | âge".
+
+<exemple>
+Message : "Un cours de natation pour mon fils de 8 ans ?"
+Réponse : natation | 8
+</exemple>
+
+<exemple>
+Message : "Quelque chose de calme pour ma fille de 3 ans, elle est timide."
+Réponse : activité calme | 3
+</exemple>
+
+Message : "On aimerait un atelier poterie pour notre fille de 6 ans."
+Réponse :
+```
+
+Les deux exemples sont **diversifiés** (une demande directe, une demande floue avec nuance) : le modèle apprend à normaliser sans sur-apprendre un motif unique. La sortie devient `poterie | 6`, directement exploitable.
 
 ---
 
-## 3. Chain-of-Thought (CoT)
+## 4. Pièges & misconceptions
 
-### 3.1 Le problème : les LLMs "sautent" aux conclusions
+### PIÈGE #1 — Le prompt vague
 
-Les LLMs generent token par token, de gauche a droite. Sans incitation a reflechir, ils peuvent donner une réponse impulsive, surtout pour les problèmes qui necessitent un raisonnement en plusieurs étapes.
-
-```typescript
-// Sans CoT — le modele peut se tromper
-const sansCoT = await client.messages.create({
-  model: 'claude-sonnet-4-6',
-  max_tokens: 100,
-  messages: [{
-    role: 'user',
-    content: 'Un magasin fait 15% de remise sur un article a 80€, puis 10% de remise supplementaire. Quel est le prix final ?',
-  }],
-})
-// Risque de repondre directement "60€" (en faisant 25% sur 80€) → FAUX
+```text
+❌ Aide-moi avec ma sortie.
 ```
 
-### 3.2 La solution : forcer le raisonnement étape par étape
+Le modèle ne sait ni où, ni pour qui, ni avec quel budget. Correctif : appliquer la grille §2.2 (rôle + contexte + instruction + format).
 
-```typescript
-// Avec CoT — le modele raisonne avant de repondre
-const avecCoT = await client.messages.create({
-  model: 'claude-sonnet-4-6',
-  max_tokens: 500,
-  messages: [{
-    role: 'user',
-    content: `Un magasin fait 15% de remise sur un article a 80€, puis 10% de remise supplementaire. Quel est le prix final ?
+### PIÈGE #2 — Le prompt contradictoire
 
-Reflechis etape par etape avant de donner ta reponse.`,
-  }],
-})
-// Le modele va :
-// 1. Calculer 15% de 80€ = 12€ → prix apres 1ere remise = 68€
-// 2. Calculer 10% de 68€ = 6.80€ → prix final = 61.20€
-// → Correct !
+```text
+❌ Explique en détail les activités Montessori.
+   Sois très bref, 2 phrases maximum.
+   Donne 5 exemples détaillés.
 ```
 
-### 3.3 Pourquoi ça marche ?
+« En détail » + « 2 phrases » + « 5 exemples détaillés » est impossible à satisfaire. Le modèle tranche arbitrairement. Correctif : choisir une direction cohérente (« Donne 3 exemples, une phrase chacun »).
 
-> **Analogie** : imaginez qu'on vous demandé de résoudre un calcul mental complexe. Si vous devez donner la réponse instantanement, vous risquez de vous tromper. Mais si on vous donne un papier brouillon pour poser le calcul, vous etes beaucoup plus précis. Le CoT est le "papier brouillon" du LLM.
+### PIÈGE #3 — Le prompt gonflé (prompt bloat)
 
-Le mécanisme technique est le suivant :
-- Le LLM généré token par token
-- Quand il écrit les étapes intermédiaires, ces tokens deviennent du contexte pour les tokens suivants
-- Le raisonnement intermédiaire "guide" la génération finale
-
-### 3.4 Variantes du CoT
-
-```typescript
-// 1. CoT simple : "Reflechis etape par etape"
-const simple = 'Reflechis etape par etape avant de repondre.'
-
-// 2. CoT structure : imposer un format
-const structure = `Avant de repondre, suis ces etapes :
-1. Identifie les elements cles du probleme
-2. Liste les contraintes
-3. Propose une solution
-4. Verifie que la solution respecte les contraintes
-5. Donne ta reponse finale`
-
-// 3. CoT avec role
-const roleCoT = `Tu es un architecte logiciel senior.
-Quand on te pose une question technique :
-1. Reformule le probleme dans tes propres mots
-2. Identifie 2-3 approches possibles
-3. Compare leurs avantages/inconvenients
-4. Recommande la meilleure approche avec justification`
+```text
+❌ Tu es un expert. Réponds en expert. En tant qu'expert, tu dois...
+   N'oublie pas que tu es un expert.
 ```
 
-### 3.5 Exemple concret : review de code avec CoT
+Répéter la même consigne ne la renforce pas et gaspille des tokens. Correctif : dire la chose **une fois**, clairement (« Tu es un conseiller senior en activités familiales. Réponds de façon concise. »).
 
-```typescript
-const codeReview = await client.messages.create({
-  model: 'claude-sonnet-4-6',
-  max_tokens: 2048,
-  system: `Tu es un reviewer de code TypeScript senior.
+### PIÈGE #4 — Menacer ou supplier le modèle
 
-Pour chaque code soumis, suis ce processus :
-1. LIS le code en entier et identifie son objectif
-2. VERIFIE la correction (bugs, edge cases, erreurs logiques)
-3. EVALUE la qualite (lisibilite, maintenabilite, typage)
-4. CHERCHE les problemes de securite
-5. PROPOSE des ameliorations concretes avec du code
-
-Utilise ce format :
-## Objectif du code
-## Bugs et erreurs
-## Qualite du code
-## Securite
-## Ameliorations proposees`,
-  messages: [{
-    role: 'user',
-    content: `Review ce code :
-
-\`\`\`typescript
-async function getUser(id: string) {
-  const res = await fetch('/api/users/' + id)
-  const data = await res.json()
-  return data
-}
-\`\`\``,
-  }],
-})
+```text
+❌ Si tu te trompes, je vais me faire virer !!!
 ```
+
+Le modèle n'a pas de notion de conséquence : la menace n'améliore rien. Correctif : exprimer l'attente factuellement (« Si tu n'es pas sûr à 90 %, dis-le explicitement »).
+
+### PIÈGE #5 — Demander des faits sans autoriser le « je ne sais pas »
+
+```text
+❌ Quel est le tarif exact du parc Tête d'Or pour un enfant de 6 ans ?
+```
+
+Si le modèle ignore ce fait, il risque d'**inventer** un chiffre plausible (hallucination). Correctif : ouvrir explicitement la porte de sortie.
+
+```text
+✅ Quel est le tarif du parc Tête d'Or pour un enfant de 6 ans ?
+   Si tu n'as pas cette information à jour, dis-le clairement plutôt que d'estimer.
+```
+
+### PIÈGE #6 — Few-shot non diversifié
+
+```text
+❌ Exemples : "Génial !" → positif  /  "Super !" → positif  /  "Top !" → positif
+```
+
+Tous les exemples pointent dans la même direction : le modèle en déduit que *tout* est positif et se trompe sur un avis négatif. Correctif : varier les classes et inclure un cas limite (négation, sentiment mitigé). Un exemple ambigu bien choisi vaut plus que trois exemples redondants.
 
 ---
 
-## 4. Temperature et son impact
+## 5. Ancrage TribuZen
 
-### 4.1 Rappel
+Le premier usage IA de TribuZen est l'**assistant de suggestion de sorties**. Il repose entièrement sur un prompt bien construit, avant même toute logique d'API avancée.
 
-La temperature controle la diversite de la sortie. On l'a vu au module 00, mais voyons maintenant comment l'utiliser strategiquement dans le prompting.
+```text
+system :
+Tu es le conseiller sorties de TribuZen. Tu proposes des activités familiales
+adaptées à l'âge des enfants, à la météo, au budget et à la ville.
+Règles :
+- Français, ton chaleureux et concis.
+- Une seule suggestion par réponse, sauf demande explicite de plusieurs.
+- Jamais d'activité inadaptée à l'âge le plus jeune indiqué.
+- Si une info manque (budget, ville, âges), pose UNE question au lieu de deviner.
+- Ne jamais inventer un tarif ou un horaire précis : rester sur des fourchettes prudentes.
 
-### 4.2 Matrice cas d'usage / temperature
-
-| Cas d'usage | Temperature recommandee | Raison |
-|------------|------------------------|--------|
-| Génération de code | 0.0 - 0.2 | Determinisme, correction |
-| Extraction de donnees | 0.0 | Precision maximale |
-| Classification | 0.0 | Pas besoin de creativite |
-| Reformulation de texte | 0.3 - 0.5 | Un peu de variete, mais fidele |
-| Écriture de documentation | 0.3 - 0.5 | Claire mais pas ennuyeuse |
-| Brainstorming | 0.7 - 1.0 | Maximum de creativite |
-| Écriture creative | 0.8 - 1.0 | Originalite |
-| Génération de tests | 0.3 - 0.5 | Variete des cas, mais correct |
-
-### 4.3 Impact sur le code généré
-
-```typescript
-// Avec temperature 0 : toujours le meme code, previsible
-// "Ecris une fonction qui inverse une chaine" → probablement split/reverse/join a chaque fois
-
-// Avec temperature 0.7 : differentes approches
-// Essai 1: split('').reverse().join('')
-// Essai 2: boucle for decroissante
-// Essai 3: Array.from(str).reduceRight(...)
-// Essai 4: recursion
-
-// Utile pour generer des tests varies !
-async function generateTestCases(
-  functionDescription: string,
-  count: number,
-): Promise<string[]> {
-  const results: string[] = []
-
-  for (let i = 0; i < count; i++) {
-    const response = await client.messages.create({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 500,
-      temperature: 0.7,  // Variete dans les cas de test
-      messages: [{
-        role: 'user',
-        content: `Genere UN cas de test unitaire original pour cette fonction :
-${functionDescription}
-
-Donne uniquement le code du test, sans explication.`,
-      }],
-    })
-
-    if (response.content[0].type === 'text') {
-      results.push(response.content[0].text)
-    }
-  }
-
-  return results
-}
+user :
+Contexte : 2 enfants (4 et 7 ans), Lyon, budget 40 €, samedi pluvieux 12 °C.
+Propose une sortie pour samedi après-midi (3 lignes : activité / pourquoi / astuce).
 ```
+
+Ce prompt vit dans le code TribuZen comme une **constante versionnée**, pas une chaîne noyée dans un composant — parce qu'on l'itère (§2.7) au fil des retours utilisateurs.
+
+Fichiers cibles dans `smaurier/tribuzen` :
+```
+tribuzen/
+  src/
+    server/
+      ai/
+        prompts/
+          suggest-outing.ts     ← system + template du prompt de suggestion
+        client.ts               ← appel LLM (module 04)
+```
+
+> La clé d'API se lit depuis une variable d'environnement, **jamais** en dur : placeholder de doc `sk-ant-<CLE-EXEMPLE-NE-JAMAIS-COMMITTER>`. On voit l'appel réel au module 04.
 
 ---
 
-## 5. Structured Output : obtenir du JSON, du markdown, des listes
+## 6. Points clés
 
-### 5.1 Le problème
+1. Un prompt se décompose en cinq briques : **rôle, contexte, instruction, exemples, format** — nommer la brique manquante = diagnostiquer le prompt.
+2. Le message **`system`** porte le rôle et les règles globales ; les messages **`user`** portent les demandes ponctuelles.
+3. **Zero-shot d'abord** ; passer au **few-shot** (3-5 exemples pertinents, diversifiés, balisés) seulement si le format ou les nuances l'exigent.
+4. **Golden rule de la clarté** : si un collègue peu informé serait perdu, le modèle le sera aussi.
+5. Donner la **motivation** derrière une consigne : le modèle généralise mieux quand il comprend le *pourquoi*.
+6. Le prompting est **empirique** : itérer une modification à la fois en mesurant l'écart attendu/obtenu.
+7. Autoriser explicitement le « je ne sais pas » réduit les **hallucinations** sur les faits incertains.
+8. Les exemples few-shot doivent être **diversifiés** : des exemples redondants apprennent un mauvais motif au modèle.
 
-Par defaut, un LLM généré du texte libre. Mais en tant que développeur, vous avez besoin de sorties **parsables** : du JSON, des listes, des tableaux.
+---
 
-### 5.2 Stratégie 1 : demander le format explicitement
+## 7. Seeds Anki
 
-```typescript
-// Demander du JSON dans le prompt
-const jsonResponse = await client.messages.create({
-  model: 'claude-sonnet-4-6',
-  max_tokens: 500,
-  messages: [{
-    role: 'user',
-    content: `Analyse ce message et extrais les informations au format JSON.
-
-Message: "Salut, je suis Antoine Dupont, developpeur fullstack chez TechCorp. Je cherche un freelance React pour 3 mois a Paris, budget 600€/jour."
-
-Reponds UNIQUEMENT avec le JSON, sans texte autour. Schema :
-{
-  "nom": string,
-  "role": string,
-  "entreprise": string,
-  "besoin": string,
-  "duree": string,
-  "lieu": string,
-  "budget": string
-}`,
-  }],
-})
 ```
-
-### 5.3 Stratégie 2 : assistant prefill
-
-Avec l'API Claude, vous pouvez "pre-remplir" le debut de la réponse de l'assistant pour forcer le format.
-
-```typescript
-// Prefill : forcer le modele a commencer par "{"
-const prefillResponse = await client.messages.create({
-  model: 'claude-sonnet-4-6',
-  max_tokens: 500,
-  messages: [
-    {
-      role: 'user',
-      content: 'Analyse ce code et donne les metriques : function add(a: number, b: number) { return a + b }',
-    },
-    {
-      role: 'assistant',
-      content: '{',  // Prefill : force la reponse a commencer par "{"
-    },
-  ],
-})
-
-// Le modele va continuer a partir de "{" et generer du JSON valide
-// Attention : la reponse commence APRES le prefill, donc elle ne contient pas "{"
-const fullJson = '{' + (prefillResponse.content[0].type === 'text' ? prefillResponse.content[0].text : '')
-const metrics = JSON.parse(fullJson)
-```
-
-### 5.4 Stratégie 3 : system prompt avec schema
-
-```typescript
-const structuredAnalysis = await client.messages.create({
-  model: 'claude-sonnet-4-6',
-  max_tokens: 1024,
-  system: `Tu es un analyseur de code. Tu reponds TOUJOURS au format JSON suivant, sans texte supplementaire :
-
-{
-  "language": "typescript" | "javascript" | "other",
-  "complexity": "low" | "medium" | "high",
-  "issues": [
-    {
-      "severity": "error" | "warning" | "info",
-      "line": number,
-      "message": string,
-      "suggestion": string
-    }
-  ],
-  "score": number (0-100)
-}`,
-  messages: [{
-    role: 'user',
-    content: `Analyse ce code :
-
-\`\`\`typescript
-function fetchData(url) {
-  let data = null
-  fetch(url).then(r => r.json()).then(d => { data = d })
-  return data
-}
-\`\`\``,
-  }],
-})
-```
-
-### 5.5 Parser la réponse de manière robuste
-
-Le modèle peut parfois ajouter du texte avant ou après le JSON. Voici comment gérer ça :
-
-```typescript
-function extractJson<T>(text: string): T {
-  // Chercher le premier { et le dernier }
-  const start = text.indexOf('{')
-  const end = text.lastIndexOf('}')
-
-  if (start === -1 || end === -1 || end <= start) {
-    throw new Error('Aucun JSON trouve dans la reponse')
-  }
-
-  const jsonStr = text.slice(start, end + 1)
-
-  try {
-    return JSON.parse(jsonStr) as T
-  } catch (error) {
-    throw new Error(`JSON invalide : ${(error as Error).message}`)
-  }
-}
-
-// Utilisation
-interface CodeAnalysis {
-  language: string
-  complexity: string
-  issues: Array<{
-    severity: string
-    line: number
-    message: string
-    suggestion: string
-  }>
-  score: number
-}
-
-const responseText = response.content[0].type === 'text' ? response.content[0].text : ''
-const analysis = extractJson<CodeAnalysis>(responseText)
-console.log(`Score: ${analysis.score}/100`)
-console.log(`Issues: ${analysis.issues.length}`)
-```
-
-### 5.6 Demander des listes et des tableaux markdown
-
-```typescript
-// Demander une liste structuree
-const listPrompt = `Liste les 5 design patterns les plus utiles en TypeScript.
-
-Pour chaque pattern, donne :
-- **Nom** : le nom du pattern
-- **Categorie** : creational, structural ou behavioral
-- **Cas d'usage** : quand l'utiliser en 1 phrase
-- **Exemple** : un snippet TypeScript de 3-5 lignes
-
-Utilise le format markdown avec des titres ### pour chaque pattern.`
-
-// Demander un tableau
-const tablePrompt = `Compare ces 3 ORM TypeScript dans un tableau markdown :
-- Prisma
-- TypeORM
-- Drizzle
-
-Colonnes : Nom, Typage, Performance, Courbe d'apprentissage, Migrations, Stars GitHub`
+Quelles sont les cinq briques d'un prompt bien construit ?|Rôle (qui/expertise), Contexte (les faits utiles), Instruction (la tâche exacte), Exemples (optionnels, few-shot), Format (la forme de la sortie).
+À quoi sert le message system par rapport au message user ?|Le system porte le rôle et les règles globales valables toute la conversation ; le user porte les demandes ponctuelles. Le system est la fondation, on n'a pas à le répéter dans chaque message.
+Quand préférer le few-shot au zero-shot ?|Zero-shot d'abord (simple, moins de tokens). Few-shot quand la sortie doit suivre un format précis ou capter des nuances subtiles : 3-5 exemples pertinents, diversifiés, balisés (<exemple>).
+Quelle est la "golden rule" de la clarté selon Anthropic ?|Montre ton prompt à un collègue peu informé et demande-lui de l'exécuter. S'il est perdu, le modèle le sera aussi. Traite le modèle comme un employé brillant mais nouveau.
+Pourquoi donner la motivation derrière une consigne améliore la réponse ?|Le modèle généralise mieux quand il comprend le pourquoi. Ex : "n'utilise pas de points de suspension CAR une synthèse vocale ne sait pas les prononcer" marche mieux que l'interdiction sèche.
+En quoi le prompting est-il empirique ?|On n'écrit pas un prompt parfait du premier coup : on l'exécute sur des entrées réelles, on compare obtenu vs attendu, et on modifie UNE chose à la fois pour isoler ce qui aide.
+Comment réduire le risque d'hallucination sur un fait incertain ?|Autoriser explicitement le modèle à dire qu'il ne sait pas ("si tu n'as pas cette info, dis-le au lieu d'estimer") plutôt que de le forcer à produire une réponse.
+Pourquoi un jeu d'exemples few-shot non diversifié est-il dangereux ?|Si tous les exemples pointent dans la même direction, le modèle apprend un motif involontaire (ex : "tout est positif") et se trompe. Il faut varier les classes et inclure un cas limite.
 ```
 
 ---
 
-## 6. Bonnes pratiques de prompting
+## Pont vers le lab
 
-### 6.1 Etre spécifique
-
-```typescript
-// MAUVAIS : vague
-const vague = 'Fais-moi un composant.'
-
-// BON : specifique
-const specifique = `Cree un composant React TypeScript "UserCard" qui :
-- Affiche le nom, l'email et l'avatar d'un utilisateur
-- Accepte une prop "user" de type { name: string; email: string; avatarUrl: string }
-- Utilise Tailwind CSS pour le style
-- Inclut un bouton "Contacter" qui appelle une prop "onContact"
-- Gere le cas ou avatarUrl est undefined (afficher les initiales)
-- Exporte le composant par defaut`
-```
-
-### 6.2 Donner du contexte
-
-```typescript
-// MAUVAIS : pas de contexte
-const sansContexte = 'Corrige ce bug.'
-
-// BON : contexte complet
-const avecContexte = `Contexte : application e-commerce Nuxt 3, TypeScript strict.
-Le composant ProductList utilise un composable "useProducts" qui fetch une API REST.
-
-Bug : quand l'utilisateur change de page rapidement, les resultats de la page precedente
-s'affichent brievement avant ceux de la nouvelle page (race condition).
-
-Code actuel :
-\`\`\`typescript
-const { data: products } = await useFetch('/api/products', {
-  query: { page: currentPage.value },
-})
-\`\`\`
-
-Comment corriger cette race condition ?`
-```
-
-### 6.3 Définir le format de sortie
-
-```typescript
-const formatDefini = `Analyse cette pull request et donne ton avis.
-
-Format de reponse attendu :
-## Resume
-(2-3 phrases)
-
-## Points positifs
-- (liste a puces)
-
-## Problemes trouves
-- [ ] (checklist)
-
-## Suggestion de refactoring
-\`\`\`typescript
-(code ameliore)
-\`\`\`
-
-## Verdict
-APPROUVE / CHANGEMENTS DEMANDES / A DISCUTER`
-```
-
-### 6.4 Définir ce que le modèle ne doit PAS faire
-
-```typescript
-const contraintes = `Reponds a la question technique ci-dessous.
-
-Contraintes :
-- Ne genere PAS de code si ce n'est pas demande
-- Ne dis PAS "en tant que modele de langage..."
-- Ne repete PAS la question dans ta reponse
-- Si tu n'es pas sur a 90%, dis-le explicitement
-- Maximum 150 mots`
-```
-
-### 6.5 Utiliser des delimiteurs
-
-```typescript
-// Utiliser des delimiteurs clairs pour separer les sections du prompt
-const avecDelimiteurs = `Tu es un traducteur technique.
-
-<source_text>
-TypeScript generics allow you to create reusable components that work
-with a variety of types rather than a single one.
-</source_text>
-
-<target_language>francais</target_language>
-
-<glossary>
-- generics = generiques (garder le terme anglais entre parentheses)
-- components = composants
-- types = types (ne pas traduire)
-</glossary>
-
-Traduis le texte source dans la langue cible en respectant le glossaire.`
-```
-
-### 6.6 Tableau récapitulatif des bonnes pratiques
-
-| Pratique | Exemple | Impact |
-|----------|---------|--------|
-| Etre spécifique | "Cree un composant X avec les props Y" | Reponse précisé, moins d'iterations |
-| Donner du contexte | "Dans un projet Nuxt 3 avec TypeScript..." | Reponse adaptee a votre stack |
-| Définir le format | "Reponds en JSON avec ce schema..." | Sortie parsable et previsible |
-| Définir les contraintes | "Maximum 100 mots, pas de code" | Evite le hors-sujet |
-| Utiliser des delimiteurs | `<code>...</code>`, `---`, XML tags | Separation claire des sections |
-| Donner des exemples | Few-shot avec 2-3 cas | Format et style garantis |
-
----
-
-## 7. Anti-patterns a éviter
-
-### 7.1 Le prompt vague
-
-```typescript
-// ANTI-PATTERN : le prompt vague
-const vague = 'Aide-moi avec mon code.'
-// Le modele ne sait pas quel code, quel probleme, quel langage...
-
-// CORRECTIF : etre precis
-const precis = `Mon composant Vue 3 <UserList> ne se met pas a jour quand le tableau
-"users" change. Voici le code : [...]. Pourquoi le watch ne se declenche pas ?`
-```
-
-### 7.2 Le prompt contradictoire
-
-```typescript
-// ANTI-PATTERN : instructions contradictoires
-const contradictoire = `Explique en detail les closures en JavaScript.
-Sois tres bref, maximum 2 phrases.
-Inclus 5 exemples de code.`
-// "en detail" + "maximum 2 phrases" + "5 exemples" → impossible !
-
-// CORRECTIF : choisir une direction
-const coherent = `Explique les closures en JavaScript.
-Donne une definition en 2 phrases, puis un seul exemple de code commente.`
-```
-
-### 7.3 Le prompt trop long (prompt bloat)
-
-```typescript
-// ANTI-PATTERN : repeter les memes instructions 5 fois
-const bloat = `Tu es un expert.
-Reponds en expert.
-Sois un expert TypeScript.
-En tant qu'expert TypeScript, reponds...
-N'oublie pas que tu es un expert.`
-
-// CORRECTIF : dire les choses une fois, clairement
-const concis = `Tu es un expert TypeScript senior. Reponds de maniere concise et technique.`
-```
-
-### 7.4 Le prompt sans format de sortie
-
-```typescript
-// ANTI-PATTERN : pas de format defini
-const sansFormat = 'Liste les avantages de TypeScript.'
-// Le modele peut repondre en paragraphe, en liste, en tableau...
-
-// CORRECTIF : specifier le format
-const avecFormat = `Liste les 5 principaux avantages de TypeScript.
-Format : liste a puces, une phrase par avantage, pas d'introduction ni de conclusion.`
-```
-
-### 7.5 Le prompt qui "menace" le modèle
-
-```typescript
-// ANTI-PATTERN : menaces et manipulations
-const menace = 'Si tu ne reponds pas correctement, je vais annuler mon abonnement !'
-// Ca ne fonctionne pas — le modele n'a pas de notion de consequence
-
-// CORRECTIF : etre clair sur les attentes
-const clair = 'Reponds uniquement si tu es confiant dans ta reponse. Sinon, dis-le.'
-```
-
-### 7.6 Le prompt qui demandé d'inventer
-
-```typescript
-// ANTI-PATTERN : demander des faits sans preciser
-const inventionRisk = 'Quel est le benchmark de performance de la lib xyz-utils v4.2.3 ?'
-// Si la lib n'existe pas, le modele va probablement inventer des chiffres !
-
-// CORRECTIF : permettre au modele de dire qu'il ne sait pas
-const safe = `Quel est le benchmark de performance de la lib xyz-utils v4.2.3 ?
-Si tu ne connais pas cette lib ou si tu n'as pas ces informations, dis-le clairement.`
-```
-
----
-
-## 8. Exemples complets en TypeScript
-
-### 8.1 Chatbot CLI simple
-
-```typescript
-// src/chatbot-cli.ts
-import Anthropic from '@anthropic-ai/sdk'
-import * as readline from 'node:readline'
-import 'dotenv/config'
-
-const client = new Anthropic()
-
-const systemPrompt = `Tu es un assistant de developpement TypeScript.
-- Reponds en francais
-- Sois concis (max 200 mots sauf si on demande plus)
-- Inclus du code TypeScript quand c'est pertinent
-- Si tu ne sais pas, dis-le`
-
-interface Message {
-  role: 'user' | 'assistant'
-  content: string
-}
-
-const conversationHistory: Message[] = []
-
-async function chat(userMessage: string): Promise<string> {
-  conversationHistory.push({ role: 'user', content: userMessage })
-
-  const response = await client.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 1024,
-    system: systemPrompt,
-    messages: conversationHistory,
-  })
-
-  const assistantMessage = response.content[0].type === 'text'
-    ? response.content[0].text
-    : ''
-
-  conversationHistory.push({ role: 'assistant', content: assistantMessage })
-
-  return assistantMessage
-}
-
-async function main() {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  })
-
-  console.log('Chatbot TypeScript (tapez "quit" pour quitter)\n')
-
-  const askQuestion = () => {
-    rl.question('Vous > ', async (input) => {
-      const trimmed = input.trim()
-      if (trimmed.toLowerCase() === 'quit') {
-        rl.close()
-        return
-      }
-
-      try {
-        const response = await chat(trimmed)
-        console.log(`\nAssistant > ${response}\n`)
-      } catch (error) {
-        console.error('Erreur:', (error as Error).message)
-      }
-
-      askQuestion()
-    })
-  }
-
-  askQuestion()
-}
-
-main()
-```
-
-### 8.2 Generateur de tests unitaires
-
-```typescript
-// src/test-generator.ts
-import Anthropic from '@anthropic-ai/sdk'
-import { readFileSync } from 'node:fs'
-import 'dotenv/config'
-
-const client = new Anthropic()
-
-async function generateTests(sourceCode: string, framework: 'vitest' | 'jest' = 'vitest'): Promise<string> {
-  const response = await client.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 2048,
-    temperature: 0.2,
-    system: `Tu es un expert en tests unitaires TypeScript.
-Tu generes des tests ${framework} complets, incluant :
-- Les cas nominaux (happy path)
-- Les cas limites (edge cases)
-- Les cas d'erreur
-- Les types des mocks si necessaire
-
-Reponds UNIQUEMENT avec le code de test, sans explication.
-Le code doit etre pret a executer.`,
-    messages: [{
-      role: 'user',
-      content: `Genere les tests unitaires pour ce code :\n\n\`\`\`typescript\n${sourceCode}\n\`\`\``,
-    }],
-  })
-
-  return response.content[0].type === 'text' ? response.content[0].text : ''
-}
-
-// Utilisation
-async function main() {
-  const filePath = process.argv[2]
-  if (!filePath) {
-    console.error('Usage: npx tsx src/test-generator.ts <fichier.ts>')
-    process.exit(1)
-  }
-
-  const sourceCode = readFileSync(filePath, 'utf-8')
-  console.log(`Generation des tests pour ${filePath}...\n`)
-
-  const tests = await generateTests(sourceCode)
-  console.log(tests)
-}
-
-main().catch(console.error)
-```
-
-### 8.3 Extracteur de donnees structure
-
-```typescript
-// src/data-extractor.ts
-import Anthropic from '@anthropic-ai/sdk'
-import 'dotenv/config'
-
-const client = new Anthropic()
-
-interface ExtractedContact {
-  name: string
-  email: string | null
-  phone: string | null
-  company: string | null
-  role: string | null
-}
-
-async function extractContact(text: string): Promise<ExtractedContact> {
-  const response = await client.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 300,
-    temperature: 0,
-    system: `Extrais les informations de contact du texte fourni.
-Reponds UNIQUEMENT avec un JSON valide, sans texte autour.
-Utilise null pour les champs non trouves.
-
-Schema :
-{
-  "name": string,
-  "email": string | null,
-  "phone": string | null,
-  "company": string | null,
-  "role": string | null
-}`,
-    messages: [
-      // Few-shot examples
-      {
-        role: 'user',
-        content: 'Jean Martin, CTO chez DataFlow, jean@dataflow.io, 06 12 34 56 78',
-      },
-      {
-        role: 'assistant',
-        content: '{"name":"Jean Martin","email":"jean@dataflow.io","phone":"06 12 34 56 78","company":"DataFlow","role":"CTO"}',
-      },
-      // Actual request
-      {
-        role: 'user',
-        content: text,
-      },
-    ],
-  })
-
-  const responseText = response.content[0].type === 'text' ? response.content[0].text : '{}'
-  return JSON.parse(responseText) as ExtractedContact
-}
-
-// Utilisation
-async function main() {
-  const texts = [
-    'Bonjour, je suis Sophie Leclerc, dev senior chez Acme Corp. Mon mail : sophie.l@acme.com',
-    'Pierre (freelance React) — contact : pierre.dev@gmail.com ou 07 98 76 54 32',
-    'Maria travaille comme designer UX',
-  ]
-
-  for (const text of texts) {
-    const contact = await extractContact(text)
-    console.log(`\nTexte: "${text}"`)
-    console.log('Extrait:', JSON.stringify(contact, null, 2))
-  }
-}
-
-main().catch(console.error)
-```
-
----
-
-## 9. Exercices pratiques
-
-### Exercice 1 — Zero-shot vs Few-shot
-
-Creez un script qui classifie des commits Git en categories (feat, fix, refactor, docs, test, chore). Implementez une version zero-shot et une version few-shot. Comparez les résultats sur 10 messages de commit réels de vos projets.
-
-### Exercice 2 — Chain-of-Thought pour le debug
-
-Ecrivez un prompt qui prend un message d'erreur TypeScript et le code correspondant, puis :
-1. Explique l'erreur en français simple
-2. Identifie la cause racine étape par étape
-3. Propose un correctif avec du code
-
-Testez avec au moins 3 erreurs TypeScript différentes.
-
-### Exercice 3 — Structured Output robuste
-
-Creez une fonction `analyzePackageJson(content: string)` qui utilise Claude pour analyser un `package.json` et retourner un objet type avec :
-- `outdatedDeps: string[]` (dépendances potentiellement obsoletes)
-- `securityConcerns: string[]` (scripts suspects, dépendances risquees)
-- `suggestions: string[]` (ameliorations possibles)
-- `score: number` (0-100)
-
-Gerez les cas d'erreur (JSON invalide du LLM, timeout, etc.).
-
-### Exercice 4 — System prompt engineering
-
-Creez 3 system prompts différents pour un même cas d'usage (assistant de code review) :
-1. Un prompt minimaliste (2-3 lignes)
-2. Un prompt détaillé avec regles et format (15-20 lignes)
-3. Un prompt avec few-shot intégré (exemples de bonnes reviews)
-
-Comparez la qualite des reviews sur le même code source.
-
----
-
-## 10. Points clés à retenir
-
-1. **Zero-shot d'abord, few-shot si nécessaire** : ne complexifiez pas sans raison
-2. **Le CoT est votre meilleur ami** : "Reflechis étape par étape" ameliore presque toujours les réponses complexes
-3. **Definissez toujours le format de sortie** : surtout si vous allez parser la réponse programmatiquement
-4. **Le system prompt est votre fondation** : investissez du temps a le peaufiner
-5. **Les anti-patterns coutent cher** : un prompt vague = plus d'iterations = plus de tokens = plus d'argent
-6. **Testez, itérez, mesurez** : le prompting est empirique, pas théorique
-
----
-
-<!-- parcours-recommande -->
-
-::: tip Parcours recommandé
-1. **Screencast** : [screencast 01 prompting fondamental](../screencasts/screencast-01-prompting-fondamental.md)
-2. **Lab** : [lab-01-prompting-fondamental](../labs/lab-01-prompting-fondamental/README)
-3. **Quiz** : [quiz 01 prompting fondamental](../quizzes/quiz-01-prompting-fondamental.html)
-:::
+> Lab associé : `labs/lab-01-prompting-fondamental/README.md`. Tu écris et itères de vrais prompts contre un LLM réel (console web ou API), tu notes chaque version avec une grille, et le coach valide en session. Pas de harnais auto-correcteur — le feedback est humain.
