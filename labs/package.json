@@ -1,0 +1,23 @@
+{
+  "name": "ia-labs",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Oracles exécutables des labs IA au nouveau format (un lab = un geste métier complet). Solution GREEN / starter RED, vérifié en exécutant les tests. Hors ligne, sans clé API : le modèle est un faux modèle déterministe.",
+  "type": "module",
+  "scripts": {
+    "lab:01": "vitest run --typecheck --root lab-01-assistant-rag-de-zero",
+    "solution:01": "vitest run --typecheck --root lab-01-assistant-rag-de-zero --config vitest.solution.config.ts",
+    "check:01": "tsc --noEmit -p lab-01-assistant-rag-de-zero",
+    "lab:02": "vitest run --typecheck --root lab-02-injection-reussie",
+    "solution:02": "vitest run --typecheck --root lab-02-injection-reussie --config vitest.solution.config.ts",
+    "check:02": "tsc --noEmit -p lab-02-injection-reussie"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}
